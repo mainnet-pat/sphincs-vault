@@ -71,6 +71,8 @@ export function VaultUnlockPanel({
   const [skipConfirm, setSkipConfirm] = useState(false);
   const [showPass, setShowPass] = useState(false);
   const [allowWeakPass, setAllowWeakPass] = useState(false);
+  const [passWasGenerated, setPassWasGenerated] = useState(false);
+  const [confirmedSavedPass, setConfirmedSavedPass] = useState(false);
 
   // Mode 2: Standalone Dedicated PQ Seed (zero wallet connection)
   const [mnemonic, setMnemonic] = useState("");
@@ -78,6 +80,8 @@ export function VaultUnlockPanel({
   const [showMnemonicPass, setShowMnemonicPass] = useState(false);
   const [copiedMnemonic, setCopiedMnemonic] = useState(false);
   const [isGeneratingMnemonic, setIsGeneratingMnemonic] = useState(false);
+  const [seedWasGenerated, setSeedWasGenerated] = useState(false);
+  const [confirmedSavedSeed, setConfirmedSavedSeed] = useState(false);
 
   // Mode 3: Watch / Import
   const [importInput, setImportInput] = useState("");
@@ -110,6 +114,10 @@ export function VaultUnlockPanel({
     setBackupDecryptPass("");
     setShowPass(false);
     setAllowWeakPass(false);
+    setPassWasGenerated(false);
+    setConfirmedSavedPass(false);
+    setSeedWasGenerated(false);
+    setConfirmedSavedSeed(false);
   };
 
   const handleWalletUnlock = async () => {
@@ -131,6 +139,12 @@ export function VaultUnlockPanel({
     }
     if (!skipConfirm && trimmedPass !== confirmPass.trim()) {
       setError("Passphrases do not match.");
+      return;
+    }
+    if (passWasGenerated && !confirmedSavedPass) {
+      setError(
+        "Save your generated Quantum Passphrase locally/offline and check the confirmation box first — the browser does not store it and recovery is impossible without it."
+      );
       return;
     }
 
@@ -166,6 +180,12 @@ export function VaultUnlockPanel({
     const trimmed = mnemonic.trim();
     if (!trimmed) {
       setError("Generate a new 12-word PQ seed or enter your existing SphincsVault PQ seed.");
+      return;
+    }
+    if (seedWasGenerated && !confirmedSavedSeed) {
+      setError(
+        "Save your generated 12-word PQ seed locally/offline and check the confirmation box first — the browser does not store it and there is no recovery possible without it."
+      );
       return;
     }
     try {
@@ -448,7 +468,11 @@ export function VaultUnlockPanel({
                       setConfirmPass(gen);
                       setSkipConfirm(false);
                       setShowPass(true);
-                      toast.info("Generated a new 12-word SphincsVault passphrase — save it offline!");
+                      setPassWasGenerated(true);
+                      setConfirmedSavedPass(false);
+                      toast.warning(
+                        "Save this passphrase locally/offline — your browser does not store it and recovery is impossible without it."
+                      );
                     } catch (e) {
                       toast.error(e instanceof Error ? e.message : "Failed to generate passphrase");
                     } finally {
@@ -471,15 +495,20 @@ export function VaultUnlockPanel({
               <div className="mt-3 space-y-3 pl-7">
                 <p className="text-xs leading-relaxed text-[#9EB0CE]">
                   Use a <strong className="text-white">new passphrase just for SphincsVault</strong>{" "}
-                  (not your BCH wallet seed). You&apos;ll need both this wallet and passphrase to
-                  recover these vaults.
+                  (not your BCH wallet seed). Your browser{" "}
+                  <strong className="text-amber-200">does not store it</strong> — save it locally or
+                  offline, as recovery is impossible without both this wallet and passphrase.
                 </p>
 
                 <div className="relative">
                   <input
                     type={showPass ? "text" : "password"}
                     value={quantumPass}
-                    onChange={(e) => setQuantumPass(e.target.value)}
+                    onChange={(e) => {
+                      setQuantumPass(e.target.value);
+                      setPassWasGenerated(false);
+                      setConfirmedSavedPass(false);
+                    }}
                     autoComplete="off"
                     placeholder="Enter or generate a 12-word Quantum Passphrase…"
                     className="w-full rounded-xl border border-white/15 bg-[#070B14] py-3 pl-4 pr-20 font-mono text-sm text-white placeholder-[#9EB0CE]/50 focus:border-[#24DDA2] focus:outline-none"
@@ -566,11 +595,27 @@ export function VaultUnlockPanel({
                   </label>
                 )}
 
+                {passWasGenerated && (
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-amber-400/45 bg-amber-500/12 p-3 text-xs leading-relaxed text-amber-100">
+                    <input
+                      type="checkbox"
+                      checked={confirmedSavedPass}
+                      onChange={(e) => setConfirmedSavedPass(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 shrink-0 accent-amber-400"
+                    />
+                    <span>
+                      I have saved this Quantum Passphrase locally/offline. I understand the browser
+                      does not store anything and{" "}
+                      <strong className="text-amber-200">no recovery is possible</strong> if lost.
+                    </span>
+                  </label>
+                )}
+
                 <button
                   type="button"
-                  disabled={isBusy}
+                  disabled={isBusy || (passWasGenerated && !confirmedSavedPass)}
                   onClick={handleWalletUnlock}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#12C87E] px-5 py-3 text-sm font-semibold text-[#070B14] transition hover:bg-[#24DDA2] disabled:opacity-60"
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#12C87E] px-5 py-3 text-sm font-semibold text-[#070B14] transition hover:bg-[#24DDA2] disabled:opacity-50"
                 >
                   <Lock className="h-4 w-4" />
                   Sign &amp; Unlock PQ Vaults
@@ -584,12 +629,15 @@ export function VaultUnlockPanel({
       {/* Tab 2: Standalone Dedicated PQ Seed (Zero Wallet Dependency) */}
       {tab === "pq-mnemonic" && (
         <div className="space-y-4">
-          <div className="flex items-start gap-2.5 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-3 text-xs leading-relaxed text-amber-100">
+          <div className="flex items-start gap-2.5 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3.5 py-3 text-xs leading-relaxed text-amber-100">
             <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
             <span>
               <strong className="text-amber-200">Do NOT paste your Cashonize / BCH wallet seed here.</strong>{" "}
-              This mode uses a separate, dedicated 12-word SphincsVault seed with zero wallet
-              connection.
+              This uses a separate SphincsVault PQ seed.{" "}
+              <strong className="text-white">
+                Save your PQ seed locally/offline — the browser stores nothing and no recovery is
+                possible if you lose it.
+              </strong>
             </span>
           </div>
 
@@ -622,7 +670,11 @@ export function VaultUnlockPanel({
                   try {
                     const gen = await getVaultWorker().generateMnemonic(12);
                     setMnemonic(gen);
-                    toast.info("Generated fresh 12-word PQ seed — save it offline!");
+                    setSeedWasGenerated(true);
+                    setConfirmedSavedSeed(false);
+                    toast.warning(
+                      "Save this 12-word PQ seed locally/offline now — the browser does not store it and no recovery is possible if lost."
+                    );
                   } catch (e) {
                     toast.error(e instanceof Error ? e.message : "Failed to generate seed");
                   } finally {
@@ -640,11 +692,32 @@ export function VaultUnlockPanel({
           <textarea
             rows={3}
             value={mnemonic}
-            onChange={(e) => setMnemonic(e.target.value)}
+            onChange={(e) => {
+              setMnemonic(e.target.value);
+              setSeedWasGenerated(false);
+              setConfirmedSavedSeed(false);
+            }}
             autoComplete="off"
             placeholder="Generate a new 12-word PQ seed or paste an existing SphincsVault seed…"
             className="w-full rounded-xl border border-white/15 bg-[#070B14] p-3.5 font-mono text-sm leading-relaxed text-white placeholder-[#9EB0CE]/50 focus:border-[#A794FF] focus:outline-none"
           />
+
+          {seedWasGenerated && (
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-red-400/45 bg-red-500/10 p-3.5 text-xs leading-relaxed text-red-100">
+              <input
+                type="checkbox"
+                checked={confirmedSavedSeed}
+                onChange={(e) => setConfirmedSavedSeed(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-red-400"
+              />
+              <span>
+                I have saved this 12-word PQ seed locally/offline. I understand the browser does not
+                store anything and{" "}
+                <strong className="text-white">there is no recovery possible</strong> if I lose it
+                or close this tab.
+              </span>
+            </label>
+          )}
 
           {!showMnemonicPass ? (
             <button
@@ -667,9 +740,9 @@ export function VaultUnlockPanel({
 
           <button
             type="button"
-            disabled={isBusy}
+            disabled={isBusy || (seedWasGenerated && !confirmedSavedSeed)}
             onClick={handleMnemonicUnlock}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#A794FF] px-5 py-3.5 text-base font-semibold text-[#070B14] transition hover:bg-[#b89dfc] disabled:opacity-60"
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#A794FF] px-5 py-3.5 text-base font-semibold text-[#070B14] transition hover:bg-[#b89dfc] disabled:opacity-50"
           >
             <ShieldCheck className="h-5 w-5" />
             Open Standalone PQ Vault
