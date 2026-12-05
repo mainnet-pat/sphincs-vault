@@ -750,7 +750,7 @@ export function WithdrawTab({
           className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#A794FF] px-5 py-3.5 text-base font-semibold text-[#070B14] transition hover:bg-[#b89dfc] disabled:opacity-50"
         >
           <Cpu className="h-5 w-5" />
-          {isSigning ? "Signing & Verifying…" : "Sign & Verify"}
+          {isSigning ? "Signing…" : "Sign Withdrawal"}
         </button>
 
         {isSigning && signProgress && (
@@ -778,17 +778,32 @@ export function WithdrawTab({
         )}
       </div>
 
-      {/* Signed Transaction Review & Broadcast (only appears after signing!) */}
+      {/* Signed Transaction Review & Send */}
       {signedTx && (
         <div className="glass-card space-y-4 rounded-2xl border-[#24DDA2]/35 p-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-semibold text-[#24DDA2]">
-              <CheckCircle2 className="h-5 w-5" />
-              Verified in @bitauth/libauth VM (0 SigChecks)
+          <div className="flex items-center gap-2 text-sm font-semibold text-[#24DDA2]">
+            <CheckCircle2 className="h-5 w-5" />
+            Ready to send · Quantum signature verified
+          </div>
+
+          <div className="space-y-1.5 rounded-xl border border-white/10 bg-[#0A101D] p-3.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[#9EB0CE]">Recipient</span>
+              <span className="font-mono text-white">
+                {truncateMiddle(signedTx.recipientAddress, 16, 10)}
+              </span>
             </div>
-            <div className="tabular-nums font-mono text-xs text-[#9EB0CE]">
-              {signedTx.sizeBytes.toLocaleString()} B · {BigInt(signedTx.feeSat).toLocaleString()} sat
-              fee
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[#9EB0CE]">Amount</span>
+              <span className="tabular-nums font-mono font-semibold text-[#24DDA2]">
+                {formatSatsToBch(BigInt(signedTx.recipientSat), netCfg.ticker)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[#9EB0CE]">Network fee</span>
+              <span className="tabular-nums font-mono text-[#D3DDF0]">
+                {BigInt(signedTx.feeSat).toLocaleString()} sat ({signedTx.sizeBytes.toLocaleString()} B)
+              </span>
             </div>
           </div>
 
@@ -801,14 +816,14 @@ export function WithdrawTab({
             >
               <Send className="h-5 w-5" />
               {isBroadcasting
-                ? "Broadcasting…"
+                ? "Sending…"
                 : signedTx.requiresFeeSponsorSignature
-                  ? "Co-Sign Fee & Broadcast"
-                  : `Broadcast to ${netCfg.shortName}`}
+                  ? "Co-Sign Fee & Send"
+                  : `Send Now (${netCfg.shortName})`}
             </button>
           ) : (
             <div className="flex items-center justify-between gap-3 rounded-xl border border-[#24DDA2]/50 bg-[#12C87E]/10 px-4 py-3 text-sm">
-              <span className="font-semibold text-[#24DDA2]">Broadcasted</span>
+              <span className="font-semibold text-[#24DDA2]">Withdrawal Sent</span>
               <a
                 href={explorerTxUrl(network, broadcastTxid)}
                 target="_blank"
@@ -821,10 +836,11 @@ export function WithdrawTab({
             </div>
           )}
 
-          {/* Collapsible VM Metrics & Raw Hex */}
+          {/* Collapsible Technical Details (VM Metrics & Raw Hex) */}
           <details className="rounded-xl border border-white/10 bg-[#0A101D] px-4 py-3 text-xs text-[#9EB0CE]">
             <summary className="cursor-pointer select-none font-medium text-[#D3DDF0] hover:text-white">
-              VM metrics &amp; raw hex ({signedTx.libauthVerification.totalDurationMs} ms)
+              Technical details (@bitauth/libauth VM · 0 SigChecks ·{" "}
+              {signedTx.libauthVerification.totalDurationMs} ms)
             </summary>
             <div className="mt-3 space-y-3">
               {signedTx.inputs.map((inp) => {

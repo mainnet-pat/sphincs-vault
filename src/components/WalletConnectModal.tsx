@@ -8,7 +8,6 @@ import {
   Copy,
   ExternalLink,
   Plug,
-  QrCode,
   Shield,
   Smartphone,
   X,
@@ -61,7 +60,6 @@ export function WalletConnectModal({
 }) {
   const {
     network,
-    setNetwork,
     discoveredProviders,
     connectInjected,
     connectWalletConnect,
@@ -102,15 +100,6 @@ export function WalletConnectModal({
       }
     })();
   }, [open, mode, network, connectWalletConnect, onClose]);
-
-  const handleModalNetworkSwitch = (nextNet: "mainnet" | "chipnet") => {
-    if (nextNet === network) return;
-    setNetwork(nextNet);
-    setWcUri("");
-    setQrDataUrl("");
-    setError(null);
-    wcStartedRef.current = false;
-  };
 
   useEffect(() => {
     if (!wcUri) {
@@ -173,24 +162,15 @@ export function WalletConnectModal({
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <div className="flex rounded-xl border border-white/15 bg-[#0A101D] p-1 text-xs">
-              {(["mainnet", "chipnet"] as const).map((net) => (
-                <button
-                  key={net}
-                  type="button"
-                  onClick={() => handleModalNetworkSwitch(net)}
-                  className={`rounded-lg px-2.5 py-1 font-semibold transition ${
-                    network === net
-                      ? net === "mainnet"
-                        ? "bg-[#12C87E]/20 text-[#24DDA2]"
-                        : "bg-amber-400/20 text-amber-300"
-                      : "text-[#9EB0CE] hover:text-white"
-                  }`}
-                >
-                  {net === "mainnet" ? "Mainnet" : "Chipnet"}
-                </button>
-              ))}
-            </div>
+            <span
+              className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                network === "mainnet"
+                  ? "bg-[#12C87E]/15 text-[#24DDA2]"
+                  : "bg-amber-400/15 text-amber-300"
+              }`}
+            >
+              {BCH_NETWORKS[network].shortName}
+            </span>
             <button
               type="button"
               onClick={onClose}
@@ -254,20 +234,10 @@ export function WalletConnectModal({
 
         {/* WalletConnect v2 Section */}
         <div className="border-t border-white/10 pt-5">
-          <div className="mb-3 flex items-center justify-between">
+          <div className="mb-3">
             <span className="text-xs font-semibold uppercase tracking-wider text-[#9EB0CE]">
               WalletConnect v2
             </span>
-            {mode === "choose" && (
-              <button
-                type="button"
-                onClick={() => setMode("wc2")}
-                className="flex items-center gap-1.5 rounded-xl bg-[#A794FF]/15 px-3.5 py-1.5 text-sm font-medium text-[#C4B5FD] transition hover:bg-[#A794FF]/25"
-              >
-                <QrCode className="h-4 w-4" />
-                Show QR
-              </button>
-            )}
           </div>
 
           {mode === "choose" ? (

@@ -223,8 +223,8 @@ export function DepositTab({
 
   return (
     <div className="glass-card rounded-2xl p-6">
-      {/* Focused Mode Toggle */}
-      <div className="mb-6 flex items-center justify-between gap-3">
+      {/* Clean Mode Toggle */}
+      <div className="mb-6">
         <div className="inline-flex rounded-xl border border-white/12 bg-[#0A101D] p-1 text-sm">
           <button
             type="button"
@@ -249,40 +249,6 @@ export function DepositTab({
             Receive Address
           </button>
         </div>
-
-        {mode === "qr" ? (
-          <div className="inline-flex rounded-xl border border-white/12 bg-[#0A101D] p-1 text-xs">
-            <button
-              type="button"
-              onClick={() => setUseTokenAddr(true)}
-              className={`rounded-lg px-2.5 py-1 font-medium ${
-                useTokenAddr ? "bg-[#A794FF]/20 text-[#C4B5FD]" : "text-[#9EB0CE]"
-              }`}
-            >
-              Token (r…)
-            </button>
-            <button
-              type="button"
-              onClick={() => setUseTokenAddr(false)}
-              className={`rounded-lg px-2.5 py-1 font-medium ${
-                !useTokenAddr ? "bg-[#12C87E]/20 text-[#24DDA2]" : "text-[#9EB0CE]"
-              }`}
-            >
-              Plain (p…)
-            </button>
-          </div>
-        ) : (
-          connected && (
-            <button
-              type="button"
-              onClick={onRefreshWallet}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-white/12 px-3 py-1.5 text-xs text-[#9EB0CE] hover:text-white"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${isLoadingWalletUtxos ? "animate-spin" : ""}`} />
-              Refresh
-            </button>
-          )
-        )}
       </div>
 
       {mode === "qr" ? (
@@ -319,9 +285,19 @@ export function DepositTab({
           </div>
 
           <p className="text-xs text-[#9EB0CE]">
-            Deposit ≥20,000 sat (0.0002 {netCfg.ticker}) so the vault can self-fund the ~11.5k sat
-            post-quantum withdrawal fee.
+            Tip: deposit at least 0.0002 {netCfg.ticker} (20k sat) so this vault can pay its own
+            withdrawal fee.
           </p>
+
+          <button
+            type="button"
+            onClick={() => setUseTokenAddr((v) => !v)}
+            className="text-xs text-[#9EB0CE] hover:text-white hover:underline"
+          >
+            {useTokenAddr
+              ? "Sending from a legacy non-token wallet? Switch to p… address"
+              : "Switch back to BCH + CashTokens address (r…)"}
+          </button>
 
           {network === "chipnet" && netCfg.faucetUrl && (
             <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-400/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-100">
@@ -363,9 +339,20 @@ export function DepositTab({
                 </span>
               )}
             </div>
-            <span className="tabular-nums font-mono font-semibold text-[#24DDA2]">
-              {formatSatsToBch(plainWalletSats, netCfg.ticker)}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="tabular-nums font-mono font-semibold text-[#24DDA2]">
+                {formatSatsToBch(plainWalletSats, netCfg.ticker)}
+              </span>
+              <button
+                type="button"
+                onClick={onRefreshWallet}
+                title="Refresh wallet balance"
+                aria-label="Refresh wallet balance"
+                className="rounded-lg p-1 text-[#9EB0CE] hover:bg-white/5 hover:text-white"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${isLoadingWalletUtxos ? "animate-spin" : ""}`} />
+              </button>
+            </div>
           </div>
 
           <div>
