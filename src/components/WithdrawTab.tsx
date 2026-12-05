@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   AlertTriangle,
@@ -125,17 +125,58 @@ export function WithdrawTab({
   const [broadcastTxid, setBroadcastTxid] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const utxoFingerprint = useMemo(
+    () =>
+      vaultUtxos
+        .map((u) => `${u.tx_hash}:${u.tx_pos}:${u.value}`)
+        .sort()
+        .join("|"),
+    [vaultUtxos]
+  );
+  const prevVaultIdRef = useRef(vault.id);
+  const prevUtxoFingerprintRef = useRef(utxoFingerprint);
+
+  // Full reset only when switching to a different vault
   useEffect(() => {
-    setSelectedKeys(new Set(vaultUtxos.slice(0, 10).map((u) => `${u.tx_hash}:${u.tx_pos}`)));
-    setSignedTx(null);
-    setBroadcastTxid(null);
-    setError(null);
-  }, [vault.id, vaultUtxos]);
+    if (prevVaultIdRef.current !== vault.id) {
+      prevVaultIdRef.current = vault.id;
+      prevUtxoFingerprintRef.current = utxoFingerprint;
+      setSelectedKeys(new Set(vaultUtxos.slice(0, 10).map((u) => `${u.tx_hash}:${u.tx_pos}`)));
+      setSignedTx(null);
+      setBroadcastTxid(null);
+      setError(null);
+    }
+  }, [vault.id, utxoFingerprint, vaultUtxos]);
+
+  // Reconcile coin selection ONLY when the underlying UTXO set actually changes (never on periodic refresh)
+  useEffect(() => {
+    const validKeys = new Set(vaultUtxos.map((u) => `${u.tx_hash}:${u.tx_pos}`));
+    const changed = prevUtxoFingerprintRef.current !== utxoFingerprint;
+    prevUtxoFingerprintRef.current = utxoFingerprint;
+
+    setSelectedKeys((prev) => {
+      const kept = new Set<string>();
+      for (const k of prev) {
+        if (validKeys.has(k)) kept.add(k);
+      }
+      if (kept.size === 0 && vaultUtxos.length > 0) {
+        return new Set(vaultUtxos.slice(0, 10).map((u) => `${u.tx_hash}:${u.tx_pos}`));
+      }
+      return kept;
+    });
+
+    // Invalidate an unbroadcast signed tx only if the UTXO set actually changed on-chain
+    if (changed && !broadcastTxid) {
+      setSignedTx(null);
+    }
+  }, [utxoFingerprint, vaultUtxos, broadcastTxid]);
 
   useEffect(() => {
     setRecipient("");
     setUseFeeSponsor(false);
     setSignedTx(null);
+    setBroadcastTxid(null);
+    setError(null);
   }, [network]);
 
   useEffect(() => {
@@ -387,6 +428,40 @@ export function WithdrawTab({
   }
 
   if (vaultUtxos.length === 0) {
+    if (broadcastTxid) {
+      return (
+        <div className="glass-card space-y-4 rounded-2xl border-[#24DDA2]/40 p-6 text-center">
+          <CheckCircle2 className="mx-auto h-9 w-9 text-[#24DDA2]" />
+          <div>
+            <h3 className="font-display text-lg font-semibold text-white">Withdrawal Sent</h3>
+            <p className="mt-1 text-sm text-[#9EB0CE]">
+              All funds in {vault.label} have been spent and broadcast to {netCfg.name}.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <a
+              href={explorerTxUrl(network, broadcastTxid)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#24DDA2]/40 bg-[#12C87E]/12 px-4 py-2 font-mono text-xs font-semibold text-[#24DDA2] hover:bg-[#12C87E]/20"
+            >
+              {truncateMiddle(broadcastTxid, 14, 10)}
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+            <button
+              type="button"
+              onClick={() => {
+                setBroadcastTxid(null);
+                setSignedTx(null);
+              }}
+              className="rounded-xl border border-white/15 px-4 py-2 text-xs font-medium text-[#D3DDF0] hover:text-white"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="glass-card rounded-2xl p-8 text-center text-sm text-[#9EB0CE]">
         No funds in this vault yet. Switch to <strong className="text-white">Deposit</strong> to
@@ -822,17 +897,29 @@ export function WithdrawTab({
                   : `Send Now (${netCfg.shortName})`}
             </button>
           ) : (
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-[#24DDA2]/50 bg-[#12C87E]/10 px-4 py-3 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#24DDA2]/50 bg-[#12C87E]/10 px-4 py-3 text-sm">
               <span className="font-semibold text-[#24DDA2]">Withdrawal Sent</span>
-              <a
-                href={explorerTxUrl(network, broadcastTxid)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 font-mono text-xs text-white hover:underline"
-              >
-                {truncateMiddle(broadcastTxid, 14, 10)}
-                <ExternalLink className="h-3.5 w-3.5" />
-              </a>
+              <div className="flex items-center gap-3">
+                <a
+                  href={explorerTxUrl(network, broadcastTxid)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 font-mono text-xs text-white hover:underline"
+                >
+                  {truncateMiddle(broadcastTxid, 14, 10)}
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBroadcastTxid(null);
+                    setSignedTx(null);
+                  }}
+                  className="rounded-lg border border-white/15 px-2.5 py-1 text-xs font-medium text-[#D3DDF0] hover:text-white"
+                >
+                  New
+                </button>
+              </div>
             </div>
           )}
 

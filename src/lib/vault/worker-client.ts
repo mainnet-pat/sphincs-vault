@@ -223,9 +223,48 @@ class VaultWorkerClient {
     return res.backup;
   }
 
+  /**
+   * Immediately wipes all RAM-only keys in the worker.
+   * - If the worker is busy (e.g. mid-derivation or mid-signing), terminates it instantly so sign-out never blocks.
+   * - If idle, sends `lock_all` to zero Uint8Array buffers with a 300ms cap, falling back to `terminate()`.
+   */
   async lockAll(): Promise<void> {
-    if (!this.worker) return;
-    await this.run({ type: "lock_all" }).catch(() => undefined);
+    const activeWorker = this.worker;
+    if (!activeWorker) return;
+
+    const forceTerminate = () => {
+      const err = new Error("Vault session locked");
+      for (const [, job] of this.pending) job.reject(err);
+      this.pending.clear();
+      if (this.worker === activeWorker) {
+        this.worker = null;
+        this.readyPromise = null;
+      }
+      try {
+        activeWorker.terminate();
+      } catch {
+        // ignore termination errors
+      }
+    };
+
+    if (this.pending.size > 0) {
+      forceTerminate();
+      return;
+    }
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        this.run({ type: "lock_all" }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("lock_all timeout")), 300);
+        }),
+      ]);
+    } catch {
+      forceTerminate();
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
   }
 
   async signSpend(params: {

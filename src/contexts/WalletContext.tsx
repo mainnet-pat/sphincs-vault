@@ -140,6 +140,10 @@ export function WalletProvider({
   const injectedRef = useRef<BchInjectedProvider | null>(null);
   const wcClientRef = useRef<Client | null>(null);
   const wcSessionRef = useRef<SessionTypes.Struct | null>(null);
+  const cleanupListenersRef = useRef<(() => void) | null>(null);
+  const connectionGenRef = useRef(0);
+  const manuallyDisconnectedRef = useRef(false);
+  const autoRestoreStartedRef = useRef(false);
   const networkRef = useRef<BchNetworkId>(network);
   networkRef.current = network;
 
@@ -238,7 +242,18 @@ export function WalletProvider({
     };
   }, []);
 
+  const detachActiveListeners = useCallback(() => {
+    try {
+      cleanupListenersRef.current?.();
+    } catch {
+      // ignore provider listener teardown errors
+    }
+    cleanupListenersRef.current = null;
+  }, []);
+
   const clearState = useCallback(() => {
+    connectionGenRef.current += 1;
+    detachActiveListeners();
     injectedRef.current = null;
     wcSessionRef.current = null;
     setConnected(false);
@@ -251,12 +266,17 @@ export function WalletProvider({
     } catch {
       // ignore
     }
-  }, []);
+  }, [detachActiveListeners]);
+
+  useEffect(() => () => detachActiveListeners(), [detachActiveListeners]);
 
   // ─── Connect Cashonize / EIP-6963 / Paytaca injected provider ───
   const connectInjected = useCallback(
     async (wallet: DiscoveredInjectedWallet): Promise<string> => {
+      manuallyDisconnectedRef.current = false;
       setConnecting(true);
+      const myGen = connectionGenRef.current + 1;
+      connectionGenRef.current = myGen;
       try {
         const provider = wallet.provider;
         const targetChainId = BCH_NETWORKS[networkRef.current].wcChainId;
@@ -281,6 +301,11 @@ export function WalletProvider({
           throw new Error(`${wallet.info.name} did not return a Bitcoin Cash address`);
         }
 
+        if (connectionGenRef.current !== myGen || manuallyDisconnectedRef.current) {
+          return addr;
+        }
+
+        detachActiveListeners();
         injectedRef.current = provider;
         wcSessionRef.current = null;
         setConnected(true);
@@ -298,39 +323,54 @@ export function WalletProvider({
           // ignore
         }
 
-        // Subscribe to account/chain/disconnect updates
-        provider.on?.("accountsChanged", (next: unknown) => {
+        // Subscribe to account/chain/disconnect updates with generation guard + teardown
+        const onAccountsChanged = (next: unknown) => {
+          if (connectionGenRef.current !== myGen) return;
           const list = Array.isArray(next) ? next : [];
           const first = normalizeAddress(typeof list[0] === "string" ? list[0] : null);
           if (first) setAddress(first);
           else clearState();
-        });
-        provider.on?.("addressChanged", (next: unknown) => {
+        };
+        const onAddressChanged = (next: unknown) => {
+          if (connectionGenRef.current !== myGen) return;
           const parsed = normalizeAddress(typeof next === "string" ? next : null);
           if (parsed) setAddress(parsed);
-        });
-        provider.on?.("chainChanged", (nextChain: unknown) => {
+        };
+        const onChainChanged = (nextChain: unknown) => {
+          if (connectionGenRef.current !== myGen) return;
           if (nextChain === "bch:bchtest") setNetwork("chipnet");
           else if (nextChain === "bch:bitcoincash") setNetwork("mainnet");
-        });
-        provider.on?.("disconnect", () => {
+        };
+        const onDisconnect = () => {
+          if (connectionGenRef.current !== myGen) return;
           clearState();
-        });
+        };
+
+        provider.on?.("accountsChanged", onAccountsChanged);
+        provider.on?.("addressChanged", onAddressChanged);
+        provider.on?.("chainChanged", onChainChanged);
+        provider.on?.("disconnect", onDisconnect);
+
+        cleanupListenersRef.current = () => {
+          provider.removeListener?.("accountsChanged", onAccountsChanged);
+          provider.removeListener?.("addressChanged", onAddressChanged);
+          provider.removeListener?.("chainChanged", onChainChanged);
+          provider.removeListener?.("disconnect", onDisconnect);
+        };
 
         return addr;
       } finally {
         setConnecting(false);
       }
     },
-    [clearState, setNetwork]
+    [clearState, detachActiveListeners, setNetwork]
   );
 
   // ─── Connect WalletConnect v2 ───
   const adoptWcSession = useCallback(
     async (client: Client, session: SessionTypes.Struct): Promise<string> => {
-      wcClientRef.current = client;
-      wcSessionRef.current = session;
-      injectedRef.current = null;
+      const myGen = connectionGenRef.current + 1;
+      connectionGenRef.current = myGen;
 
       let addr = normalizeAddress(session.namespaces?.bch?.accounts?.[0]);
       const sessionChain =
@@ -346,6 +386,14 @@ export function WalletProvider({
       }
       if (!addr) throw new Error("WalletConnect session did not provide a BCH address");
 
+      if (connectionGenRef.current !== myGen || manuallyDisconnectedRef.current) {
+        return addr;
+      }
+
+      detachActiveListeners();
+      wcClientRef.current = client;
+      wcSessionRef.current = session;
+      injectedRef.current = null;
       setConnected(true);
       setAddress(addr);
       setConnectorKind("wc2");
@@ -358,30 +406,62 @@ export function WalletProvider({
         // ignore
       }
 
-      client.on("session_delete", () => clearState());
-      client.on("session_update", ({ topic, params }) => {
-        if (wcSessionRef.current?.topic !== topic) return;
+      const activeTopic = session.topic;
+      const onSessionDelete = (ev: { topic?: string }) => {
+        if (connectionGenRef.current !== myGen) return;
+        if (ev?.topic && ev.topic !== activeTopic) return;
+        clearState();
+      };
+      const onSessionUpdate = ({
+        topic,
+        params,
+      }: {
+        topic: string;
+        params: { namespaces: SessionTypes.Namespaces };
+      }) => {
+        if (connectionGenRef.current !== myGen || topic !== activeTopic || !wcSessionRef.current) {
+          return;
+        }
         const updated = { ...wcSessionRef.current, namespaces: params.namespaces };
         wcSessionRef.current = updated;
         const nextAddr = normalizeAddress(updated.namespaces?.bch?.accounts?.[0]);
         if (nextAddr) setAddress(nextAddr);
-      });
-      client.on("session_event", ({ params }) => {
+      };
+      const onSessionEvent = ({
+        topic,
+        params,
+      }: {
+        topic?: string;
+        params: { event: { name: string; data: unknown } };
+      }) => {
+        if (connectionGenRef.current !== myGen) return;
+        if (topic && topic !== activeTopic) return;
         if (params.event.name === "addressesChanged") {
           const data = params.event.data;
           const next = Array.isArray(data) ? data[0] : data;
           const parsed = normalizeAddress(typeof next === "string" ? next : null);
           if (parsed) setAddress(parsed);
         }
-      });
+      };
+
+      client.on("session_delete", onSessionDelete);
+      client.on("session_update", onSessionUpdate);
+      client.on("session_event", onSessionEvent);
+
+      cleanupListenersRef.current = () => {
+        client.off("session_delete", onSessionDelete);
+        client.off("session_update", onSessionUpdate);
+        client.off("session_event", onSessionEvent);
+      };
 
       return addr;
     },
-    [clearState]
+    [clearState, detachActiveListeners]
   );
 
   const connectWalletConnect = useCallback(
     async (onUri: (uri: string) => void): Promise<string> => {
+      manuallyDisconnectedRef.current = false;
       setConnecting(true);
       try {
         const client = await getWcClient();
@@ -390,9 +470,10 @@ export function WalletProvider({
         // Reuse existing session if matching chainId
         if (client.session.length > 0) {
           const sessions = client.session.getAll();
-          const match = sessions.find((s) =>
-            s.namespaces?.bch?.chains?.includes(targetChain) ||
-            s.namespaces?.bch?.accounts?.some((a) => a.startsWith(`${targetChain}:`))
+          const match = sessions.find(
+            (s) =>
+              s.namespaces?.bch?.chains?.includes(targetChain) ||
+              s.namespaces?.bch?.accounts?.some((a) => a.startsWith(`${targetChain}:`))
           );
           if (match) {
             return await adoptWcSession(client, match);
@@ -419,9 +500,11 @@ export function WalletProvider({
     [adoptWcSession]
   );
 
-  // ─── Auto-restore persisted session on page load ───
+  // ─── Auto-restore persisted session once on page load (never after manual disconnect) ───
   useEffect(() => {
     if (typeof window === "undefined") return;
+    if (manuallyDisconnectedRef.current || connected) return;
+
     let raw: string | null = null;
     try {
       raw = localStorage.getItem(STORAGE_CONNECTOR_KEY);
@@ -432,30 +515,34 @@ export function WalletProvider({
 
     try {
       const saved = JSON.parse(raw) as { kind: "injected" | "wc2"; rdns?: string };
-        const targetChain = BCH_NETWORKS[networkRef.current].wcChainId;
-        if (saved.kind === "wc2") {
-          void getWcClient()
-            .then(async (client) => {
-              if (client.session.length > 0) {
-                const sessions = client.session.getAll();
-                const match = sessions.find(
-                  (s) =>
-                    s.namespaces?.bch?.chains?.includes(targetChain) ||
-                    s.namespaces?.bch?.accounts?.some((a) => a.startsWith(`${targetChain}:`))
-                );
-                if (match) {
-                  await adoptWcSession(client, match);
-                }
+      const targetChain = BCH_NETWORKS[networkRef.current].wcChainId;
+      if (saved.kind === "wc2") {
+        if (autoRestoreStartedRef.current) return;
+        autoRestoreStartedRef.current = true;
+        void getWcClient()
+          .then(async (client) => {
+            if (manuallyDisconnectedRef.current) return;
+            if (client.session.length > 0) {
+              const sessions = client.session.getAll();
+              const match = sessions.find(
+                (s) =>
+                  s.namespaces?.bch?.chains?.includes(targetChain) ||
+                  s.namespaces?.bch?.accounts?.some((a) => a.startsWith(`${targetChain}:`))
+              );
+              if (match && !manuallyDisconnectedRef.current) {
+                await adoptWcSession(client, match);
               }
-            })
-            .catch(() => undefined);
-        } else if (saved.kind === "injected" && saved.rdns && discoveredProviders.length > 0) {
+            }
+          })
+          .catch(() => undefined);
+      } else if (saved.kind === "injected" && saved.rdns && discoveredProviders.length > 0) {
+        if (autoRestoreStartedRef.current) return;
         const match = discoveredProviders.find((d) => d.info.rdns === saved.rdns);
-        if (match && !connected) {
-          // Silent check: only auto-connect if already authorized
+        if (match) {
+          autoRestoreStartedRef.current = true;
           void (async () => {
             const existing = await match.provider.address?.().catch(() => undefined);
-            if (existing) {
+            if (existing && !manuallyDisconnectedRef.current) {
               await connectInjected(match).catch(() => undefined);
             }
           })();
@@ -484,23 +571,40 @@ export function WalletProvider({
     }
   }, [network, connected, connectorKind, adoptWcSession]);
 
-  // ─── Disconnect ───
+  // ─── Disconnect (instant UI teardown + bounded background session cleanup) ───
   const disconnect = useCallback(async () => {
-    try {
-      if (connectorKind === "injected" && injectedRef.current?.disconnect) {
-        await injectedRef.current.disconnect().catch(() => undefined);
-      } else if (connectorKind === "wc2" && wcClientRef.current && wcSessionRef.current) {
-        await wcClientRef.current
-          .disconnect({
-            topic: wcSessionRef.current.topic,
-            reason: getSdkError("USER_DISCONNECTED"),
-          })
-          .catch(() => undefined);
-      }
-    } finally {
-      clearState();
+    manuallyDisconnectedRef.current = true;
+    const provider = injectedRef.current;
+    const wcClient = wcClientRef.current;
+    const wcSessions = wcClient ? wcClient.session.getAll() : [];
+
+    // Immediately wipe local React state, listeners, and persisted connector key so logout never hangs
+    clearState();
+
+    const teardowns: Promise<unknown>[] = [];
+    if (provider?.disconnect) {
+      teardowns.push(provider.disconnect().catch(() => undefined));
     }
-  }, [connectorKind, clearState]);
+    if (wcClient && wcSessions.length > 0) {
+      for (const s of wcSessions) {
+        teardowns.push(
+          wcClient
+            .disconnect({
+              topic: s.topic,
+              reason: getSdkError("USER_DISCONNECTED"),
+            })
+            .catch(() => undefined)
+        );
+      }
+    }
+
+    if (teardowns.length > 0) {
+      await Promise.race([
+        Promise.allSettled(teardowns),
+        new Promise((resolve) => setTimeout(resolve, 1200)),
+      ]);
+    }
+  }, [clearState]);
 
   // ─── Sign Transaction (BCH + CashTokens deposit / fee-sponsor via Cashonize BEX or WC2) ───
   const signTransaction = useCallback(

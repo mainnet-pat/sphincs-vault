@@ -85,7 +85,7 @@ export function DepositTab({
   const [error, setError] = useState<string | null>(null);
 
   // Stay synced with wallet connection state (including async Cashonize/WC2 session restore)
-  // and vault/network switches: default to "From Wallet" whenever a wallet is connected.
+  // and cleanly reset form/receipt state whenever switching vaults or networks.
   useEffect(() => {
     const wasConnected = prevConnectedRef.current;
     const vaultKey = `${vault.id}:${vault.sourceMode}:${network}`;
@@ -93,16 +93,22 @@ export function DepositTab({
     prevConnectedRef.current = connected;
     prevVaultKeyRef.current = vaultKey;
 
+    if (vaultChanged) {
+      setMode(connected ? "wallet" : "qr");
+      setBchInput(TEST_DEPOSIT_BCH);
+      setSelectedTokenKeys(new Set());
+      setLastTxid(null);
+      setError(null);
+      return;
+    }
     if (!wasConnected && connected) {
       setMode("wallet");
       return;
     }
     if (wasConnected && !connected) {
       setMode("qr");
-      return;
-    }
-    if (vaultChanged) {
-      setMode(connected ? "wallet" : "qr");
+      setSelectedTokenKeys(new Set());
+      setError(null);
     }
   }, [connected, vault.id, vault.sourceMode, network]);
 
@@ -153,6 +159,28 @@ export function DepositTab({
     return avail > 0n ? avail : 0n;
   })();
   const maxDepositBchStr = formatSatsToInputBch(maxDepositBchSat);
+
+  const parsedBchInput = (() => {
+    try {
+      return { valid: true, sats: parseBchToSats(bchInput || "0") };
+    } catch {
+      return { valid: false, sats: 0n };
+    }
+  })();
+
+  const depositValidationError = (() => {
+    if (!connected || walletNetworkMismatch) return null;
+    if (!parsedBchInput.valid) return "Enter a valid BCH amount.";
+    if (parsedBchInput.sats === 0n && !hasSelectedTokens) {
+      return "Enter an amount or select at least one CashToken.";
+    }
+    if (!isLoadingWalletUtxos && parsedBchInput.sats > maxDepositBchSat) {
+      return maxDepositBchSat > 0n
+        ? `Exceeds spendable max (${maxDepositBchStr} ${netCfg.ticker} after fee).`
+        : `Insufficient wallet balance for this deposit and miner fee.`;
+    }
+    return null;
+  })();
 
   const toggleTokenKey = (key: string) => {
     setSelectedTokenKeys((prev) => {
@@ -489,11 +517,15 @@ export function DepositTab({
             </div>
           )}
 
+          {depositValidationError && (
+            <p className="text-xs text-amber-300">{depositValidationError}</p>
+          )}
+
           <button
             type="button"
-            disabled={depositing || walletNetworkMismatch}
+            disabled={depositing || walletNetworkMismatch || Boolean(depositValidationError)}
             onClick={handleWalletDeposit}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#12C87E] px-5 py-3.5 text-base font-semibold text-[#070B14] transition hover:bg-[#24DDA2] disabled:opacity-60"
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#12C87E] px-5 py-3.5 text-base font-semibold text-[#070B14] transition hover:bg-[#24DDA2] disabled:opacity-55"
           >
             <ArrowDownToLine className="h-5 w-5" />
             {walletNetworkMismatch

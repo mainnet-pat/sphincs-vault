@@ -81,8 +81,14 @@ export function WalletConnectModal({
       setQrDataUrl("");
       setError(null);
       wcStartedRef.current = false;
+      return;
     }
-  }, [open]);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   useEffect(() => {
     if (!open || mode !== "wc2" || wcStartedRef.current) return;
@@ -148,6 +154,9 @@ export function WalletConnectModal({
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Connect Wallet"
         className="w-full max-w-xl rounded-2xl border border-white/15 bg-[#11192B] p-6 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
@@ -330,8 +339,21 @@ export function WalletConnectModal({
         </div>
 
         {error && (
-          <div className="mt-4 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-200">
-            {error}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-200">
+            <span>{error}</span>
+            {mode === "wc2" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setWcUri("");
+                  setMode("choose");
+                }}
+                className="rounded-lg bg-red-500/20 px-2.5 py-1 text-xs font-semibold text-red-100 hover:bg-red-500/30"
+              >
+                Try Again
+              </button>
+            )}
           </div>
         )}
       </div>
