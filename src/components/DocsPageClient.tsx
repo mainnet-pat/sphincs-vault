@@ -742,15 +742,17 @@ export function DocsPageClient() {
               </h2>
               <ul className="space-y-2.5 text-sm leading-relaxed text-[#D3DDF0]">
                 <li>
-                  <strong className="text-white">12-Word BIP-39 Seed (Recommended):</strong>{" "}
-                  Generated and validated using Bitcoin Cash-native{" "}
-                  <code className="text-white">@bitauth/libauth</code> — 100% independent of any{" "}
-                  <code className="text-white">secp256k1</code> wallet.
+                  <strong className="text-white">Wallet-Anchored + Passphrase (Default):</strong>{" "}
+                  Connect Cashonize or WalletConnect v2 so your wallet signs an off-chain challenge
+                  (your BCH wallet seed never leaves your wallet), then stretch it with your
+                  SphincsVault Quantum Passphrase via <code className="text-white">scrypt(N=32768)</code>.
                 </li>
                 <li>
-                  <strong className="text-white">Wallet-Anchored + Passphrase:</strong> Optionally
-                  derive vaults from a double-checked off-chain wallet signature stretched with your
-                  Quantum Passphrase via <code className="text-white">scrypt(N=32768)</code>.
+                  <strong className="text-white">Standalone Dedicated PQ Seed:</strong> Optionally
+                  generate a separate 12-word BIP-39 seed via Bitcoin Cash-native{" "}
+                  <code className="text-white">@bitauth/libauth</code> — 100% independent of any{" "}
+                  <code className="text-white">secp256k1</code> wallet (never enter your main BCH
+                  wallet seed).
                 </li>
                 <li>
                   <strong className="text-white">Zero Browser Secret Persistence:</strong> Secrets

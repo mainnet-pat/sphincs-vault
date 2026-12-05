@@ -5,10 +5,12 @@ import { toast } from "sonner";
 import {
   AlertTriangle,
   Check,
+  CheckCircle2,
   Copy,
   Eye,
   EyeOff,
   Lock,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Upload,
@@ -26,8 +28,9 @@ import {
 } from "@/lib/vault/public";
 import { getVaultWorker } from "@/lib/vault/worker-client";
 import { MAINNET_PROOFS } from "@/lib/network/config";
+import { truncateMiddle } from "@/lib/format";
 
-type UnlockTab = "pq-mnemonic" | "wallet-passphrase" | "import";
+type UnlockTab = "wallet-passphrase" | "pq-mnemonic" | "import";
 
 export function VaultUnlockPanel({
   isBusy,
@@ -59,24 +62,24 @@ export function VaultUnlockPanel({
     labelOverride?: string;
   }) => Promise<void>;
 }) {
-  const { connected, address, network, signMessage } = useWallet();
-  const [tab, setTab] = useState<UnlockTab>("pq-mnemonic");
+  const { connected, address, walletName, network, signMessage } = useWallet();
+  const [tab, setTab] = useState<UnlockTab>("wallet-passphrase");
 
-  // 12-Word Seed
-  const [mnemonic, setMnemonic] = useState("");
-  const [mnemonicPass, setMnemonicPass] = useState("");
-  const [showMnemonicPass, setShowMnemonicPass] = useState(false);
-  const [copiedMnemonic, setCopiedMnemonic] = useState(false);
-  const [isGeneratingMnemonic, setIsGeneratingMnemonic] = useState(false);
-
-  // Wallet-Anchored + Passphrase
+  // Mode 1 (Default): Wallet-Anchored + Quantum Passphrase
   const [quantumPass, setQuantumPass] = useState("");
   const [confirmPass, setConfirmPass] = useState("");
   const [skipConfirm, setSkipConfirm] = useState(false);
   const [showPass, setShowPass] = useState(false);
   const [allowWeakPass, setAllowWeakPass] = useState(false);
 
-  // Watch / Import
+  // Mode 2: Standalone Dedicated PQ Seed (zero wallet connection)
+  const [mnemonic, setMnemonic] = useState("");
+  const [mnemonicPass, setMnemonicPass] = useState("");
+  const [showMnemonicPass, setShowMnemonicPass] = useState(false);
+  const [copiedMnemonic, setCopiedMnemonic] = useState(false);
+  const [isGeneratingMnemonic, setIsGeneratingMnemonic] = useState(false);
+
+  // Mode 3: Watch / Import
   const [importInput, setImportInput] = useState("");
   const [importLabel, setImportLabel] = useState("");
   const [backupDecryptPass, setBackupDecryptPass] = useState("");
@@ -109,28 +112,6 @@ export function VaultUnlockPanel({
     setAllowWeakPass(false);
   };
 
-  const handleMnemonicUnlock = async () => {
-    setError(null);
-    const trimmed = mnemonic.trim();
-    if (!trimmed) {
-      setError("Enter or generate a 12-word BIP-39 seed.");
-      return;
-    }
-    try {
-      const validation = await getVaultWorker().validateMnemonic(trimmed);
-      if (!validation.valid) {
-        setError(validation.error || "Enter a valid 12-word (or 24-word) BIP-39 seed.");
-        return;
-      }
-      await onUnlockWithMnemonic(trimmed, mnemonicPass);
-      clearSensitiveInputs();
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : "Failed to unlock vault";
-      setError(msg);
-      toast.error(msg);
-    }
-  };
-
   const handleWalletUnlock = async () => {
     setError(null);
     if (!connected) {
@@ -139,12 +120,12 @@ export function VaultUnlockPanel({
     }
     const trimmedPass = quantumPass.trim();
     if (!trimmedPass) {
-      setError("Enter or generate a Quantum Passphrase.");
+      setError("Enter or generate a Quantum Passphrase for your vaults.");
       return;
     }
     if (isPassBelowPq && !allowWeakPass) {
       setError(
-        `Passphrase is ~${passStrength.bits} bits (below ${QUANTUM_SAFE_MIN_BITS}-bit PQ target). Generate 12 words or confirm the testing override.`
+        `Passphrase is ~${passStrength.bits} bits (below ${QUANTUM_SAFE_MIN_BITS}-bit PQ target). Generate a 12-word passphrase or check the testing override.`
       );
       return;
     }
@@ -160,14 +141,14 @@ export function VaultUnlockPanel({
         message: msg,
         userPrompt: "Sign private off-chain anchor (1/2) to derive your SphincsVault",
       });
-      toast.info("Approve signature 2/2 to confirm determinism…");
+      toast.info("Approve signature 2/2 to verify signature determinism…");
       const sig2 = await signMessage({
         message: msg,
         userPrompt: "Confirm deterministic off-chain anchor (2/2)",
       });
       if (sig1.trim() !== sig2.trim()) {
         throw new Error(
-          "Your wallet returned non-deterministic signatures. Please use the 12-Word Seed tab instead."
+          "Your wallet returned non-deterministic signatures. Please use the Standalone PQ Seed tab instead."
         );
       }
 
@@ -175,6 +156,28 @@ export function VaultUnlockPanel({
       clearSensitiveInputs();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Failed to unlock vaults";
+      setError(msg);
+      toast.error(msg);
+    }
+  };
+
+  const handleMnemonicUnlock = async () => {
+    setError(null);
+    const trimmed = mnemonic.trim();
+    if (!trimmed) {
+      setError("Generate a new 12-word PQ seed or enter your existing SphincsVault PQ seed.");
+      return;
+    }
+    try {
+      const validation = await getVaultWorker().validateMnemonic(trimmed);
+      if (!validation.valid) {
+        setError(validation.error || "Enter a valid 12-word (or 24-word) BIP-39 PQ seed.");
+        return;
+      }
+      await onUnlockWithMnemonic(trimmed, mnemonicPass);
+      clearSensitiveInputs();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Failed to unlock vault";
       setError(msg);
       toast.error(msg);
     }
@@ -292,7 +295,8 @@ export function VaultUnlockPanel({
             Quantum-Safe BCH Vaults
           </h1>
           <p className="mt-1 text-sm text-[#9EB0CE]">
-            Pure BCH Script SLH-DSA-128s for BCH &amp; CashTokens. Secrets stay in RAM only.
+            Derive SLH-DSA-128s post-quantum vaults for BCH &amp; CashTokens. Secrets stay in RAM
+            only.
           </p>
         </div>
         {canClose && onClose && (
@@ -307,24 +311,8 @@ export function VaultUnlockPanel({
         )}
       </div>
 
-      {/* 3 Simple Tabs */}
+      {/* Mode Switcher: Wallet-First Default */}
       <div className="mb-6 grid grid-cols-3 gap-1.5 rounded-xl border border-white/10 bg-[#0A101D] p-1">
-        <button
-          type="button"
-          onClick={() => {
-            setTab("pq-mnemonic");
-            setError(null);
-          }}
-          className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${
-            tab === "pq-mnemonic"
-              ? "bg-[#12C87E]/18 text-[#24DDA2]"
-              : "text-[#9EB0CE] hover:text-white"
-          }`}
-        >
-          <ShieldCheck className="h-4 w-4 shrink-0" />
-          <span className="truncate">12-Word Seed</span>
-        </button>
-
         <button
           type="button"
           onClick={() => {
@@ -333,12 +321,28 @@ export function VaultUnlockPanel({
           }}
           className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${
             tab === "wallet-passphrase"
-              ? "bg-[#A794FF]/18 text-[#C4B5FD]"
+              ? "bg-[#12C87E]/18 text-[#24DDA2]"
               : "text-[#9EB0CE] hover:text-white"
           }`}
         >
           <Wallet className="h-4 w-4 shrink-0" />
-          <span className="truncate">Wallet</span>
+          <span className="truncate">From Wallet</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setTab("pq-mnemonic");
+            setError(null);
+          }}
+          className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${
+            tab === "pq-mnemonic"
+              ? "bg-[#A794FF]/18 text-[#C4B5FD]"
+              : "text-[#9EB0CE] hover:text-white"
+          }`}
+        >
+          <ShieldCheck className="h-4 w-4 shrink-0" />
+          <span className="truncate">PQ Seed</span>
         </button>
 
         <button
@@ -358,11 +362,239 @@ export function VaultUnlockPanel({
         </button>
       </div>
 
-      {/* Tab 1: 12-Word BIP-39 Seed */}
+      {/* Tab 1 (Default): Guided 2-Step Wallet-Anchored Flow */}
+      {tab === "wallet-passphrase" && (
+        <div className="space-y-4">
+          {/* Step 1: Connect BCH Wallet */}
+          <div
+            className={`rounded-xl border p-4 transition ${
+              connected
+                ? "border-[#24DDA2]/35 bg-[#12C87E]/8"
+                : "border-white/15 bg-[#0A101D]"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                {connected ? (
+                  <CheckCircle2 className="h-5 w-5 shrink-0 text-[#24DDA2]" />
+                ) : (
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#12C87E] font-mono text-xs font-bold text-[#070B14]">
+                    1
+                  </span>
+                )}
+                <span className="text-sm font-semibold text-white">
+                  {connected ? "BCH Wallet Connected" : "Connect your BCH wallet"}
+                </span>
+              </div>
+              {connected && address && (
+                <span className="font-mono text-xs text-[#24DDA2]">
+                  {walletName ? `${walletName} · ` : ""}
+                  {truncateMiddle(address, 10, 6)}
+                </span>
+              )}
+            </div>
+
+            {!connected && (
+              <div className="mt-3 space-y-3 pl-7">
+                <p className="text-xs leading-relaxed text-[#9EB0CE]">
+                  Connect Cashonize or WalletConnect v2. Your wallet signs a private off-chain
+                  message to derive your post-quantum addresses — your BCH wallet seed never leaves
+                  your wallet.
+                </p>
+                <button
+                  type="button"
+                  onClick={onOpenConnectModal}
+                  className="inline-flex items-center gap-2 rounded-xl bg-[#12C87E] px-5 py-2.5 text-sm font-semibold text-[#070B14] transition hover:bg-[#24DDA2]"
+                >
+                  <Wallet className="h-4 w-4" />
+                  Connect BCH Wallet
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Step 2: Quantum Passphrase */}
+          <div
+            className={`rounded-xl border p-4 transition ${
+              connected
+                ? "border-white/15 bg-[#0A101D]"
+                : "border-white/8 bg-[#0A101D]/50 opacity-60"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span
+                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-xs font-bold ${
+                    connected
+                      ? "bg-[#12C87E] text-[#070B14]"
+                      : "bg-white/15 text-[#9EB0CE]"
+                  }`}
+                >
+                  2
+                </span>
+                <label className="text-sm font-semibold text-white">
+                  Enter a Quantum Passphrase
+                </label>
+              </div>
+              {connected && (
+                <button
+                  type="button"
+                  disabled={isGeneratingMnemonic}
+                  onClick={async () => {
+                    setIsGeneratingMnemonic(true);
+                    try {
+                      const gen = await getVaultWorker().generateMnemonic(12);
+                      setQuantumPass(gen);
+                      setConfirmPass(gen);
+                      setSkipConfirm(false);
+                      setShowPass(true);
+                      toast.info("Generated a new 12-word SphincsVault passphrase — save it offline!");
+                    } catch (e) {
+                      toast.error(e instanceof Error ? e.message : "Failed to generate passphrase");
+                    } finally {
+                      setIsGeneratingMnemonic(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#24DDA2] hover:underline disabled:opacity-50"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Generate 12 words
+                </button>
+              )}
+            </div>
+
+            {!connected ? (
+              <p className="mt-1.5 pl-7 text-xs text-[#9EB0CE]">
+                Combined with your wallet signature so vaults stay safe even if secp256k1 is broken.
+              </p>
+            ) : (
+              <div className="mt-3 space-y-3 pl-7">
+                <p className="text-xs leading-relaxed text-[#9EB0CE]">
+                  Use a <strong className="text-white">new passphrase just for SphincsVault</strong>{" "}
+                  (not your BCH wallet seed). You&apos;ll need both this wallet and passphrase to
+                  recover these vaults.
+                </p>
+
+                <div className="relative">
+                  <input
+                    type={showPass ? "text" : "password"}
+                    value={quantumPass}
+                    onChange={(e) => setQuantumPass(e.target.value)}
+                    autoComplete="off"
+                    placeholder="Enter or generate a 12-word Quantum Passphrase…"
+                    className="w-full rounded-xl border border-white/15 bg-[#070B14] py-3 pl-4 pr-20 font-mono text-sm text-white placeholder-[#9EB0CE]/50 focus:border-[#24DDA2] focus:outline-none"
+                  />
+                  <div className="absolute right-2.5 top-1/2 flex -translate-y-1/2 items-center gap-1">
+                    {quantumPass && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(quantumPass);
+                          toast.success("Passphrase copied");
+                        }}
+                        className="rounded-lg p-1.5 text-[#9EB0CE] hover:text-white"
+                        title="Copy"
+                      >
+                        <Copy className="h-4 w-4" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowPass((v) => !v)}
+                      className="rounded-lg p-1.5 text-[#9EB0CE] hover:text-white"
+                      title={showPass ? "Hide" : "Show"}
+                    >
+                      {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {hasTypedPass && !skipConfirm && (
+                  <input
+                    type={showPass ? "text" : "password"}
+                    value={confirmPass}
+                    onChange={(e) => setConfirmPass(e.target.value)}
+                    autoComplete="off"
+                    placeholder="Confirm Quantum Passphrase"
+                    className={`w-full rounded-xl border bg-[#070B14] px-4 py-3 font-mono text-sm text-white placeholder-[#9EB0CE]/50 focus:outline-none ${
+                      confirmPass && confirmPass.trim() !== quantumPass.trim()
+                        ? "border-red-500/70"
+                        : "border-white/15 focus:border-[#24DDA2]"
+                    }`}
+                  />
+                )}
+
+                {hasTypedPass && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span
+                      className={
+                        passStrength.tier === "quantum-safe"
+                          ? "font-medium text-[#24DDA2]"
+                          : passStrength.tier === "strong"
+                            ? "text-emerald-300"
+                            : passStrength.tier === "moderate"
+                              ? "text-amber-300"
+                              : "text-red-400"
+                      }
+                    >
+                      {passStrength.label}
+                    </span>
+                    <label className="flex cursor-pointer items-center gap-1.5 text-[#9EB0CE]">
+                      <input
+                        type="checkbox"
+                        checked={skipConfirm}
+                        onChange={(e) => setSkipConfirm(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-[#12C87E]"
+                      />
+                      Returning user
+                    </label>
+                  </div>
+                )}
+
+                {hasTypedPass && isPassBelowPq && (
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-100">
+                    <input
+                      type="checkbox"
+                      checked={allowWeakPass}
+                      onChange={(e) => setAllowWeakPass(e.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 accent-amber-500"
+                    />
+                    <span>
+                      ~{passStrength.bits} bits is below the {QUANTUM_SAFE_MIN_BITS}-bit PQ target
+                      (allow for testing).
+                    </span>
+                  </label>
+                )}
+
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={handleWalletUnlock}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#12C87E] px-5 py-3 text-sm font-semibold text-[#070B14] transition hover:bg-[#24DDA2] disabled:opacity-60"
+                >
+                  <Lock className="h-4 w-4" />
+                  Sign &amp; Unlock PQ Vaults
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Tab 2: Standalone Dedicated PQ Seed (Zero Wallet Dependency) */}
       {tab === "pq-mnemonic" && (
         <div className="space-y-4">
+          <div className="flex items-start gap-2.5 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-3 text-xs leading-relaxed text-amber-100">
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+            <span>
+              <strong className="text-amber-200">Do NOT paste your Cashonize / BCH wallet seed here.</strong>{" "}
+              This mode uses a separate, dedicated 12-word SphincsVault seed with zero wallet
+              connection.
+            </span>
+          </div>
+
           <div className="flex items-center justify-between gap-2">
-            <label className="text-sm font-medium text-white">Recovery Seed</label>
+            <label className="text-sm font-medium text-white">SphincsVault 12-Word PQ Seed</label>
             <div className="flex items-center gap-3">
               {mnemonic && (
                 <button
@@ -372,12 +604,12 @@ export function VaultUnlockPanel({
                     setCopiedMnemonic(true);
                     setTimeout(() => setCopiedMnemonic(false), 1500);
                   }}
-                  className="inline-flex items-center gap-1.5 text-sm text-[#9EB0CE] hover:text-white"
+                  className="inline-flex items-center gap-1.5 text-xs text-[#9EB0CE] hover:text-white"
                 >
                   {copiedMnemonic ? (
-                    <Check className="h-4 w-4 text-[#24DDA2]" />
+                    <Check className="h-3.5 w-3.5 text-[#24DDA2]" />
                   ) : (
-                    <Copy className="h-4 w-4" />
+                    <Copy className="h-3.5 w-3.5" />
                   )}
                   Copy
                 </button>
@@ -390,17 +622,17 @@ export function VaultUnlockPanel({
                   try {
                     const gen = await getVaultWorker().generateMnemonic(12);
                     setMnemonic(gen);
-                    toast.info("Generated 12-word BIP-39 seed — save it offline!");
+                    toast.info("Generated fresh 12-word PQ seed — save it offline!");
                   } catch (e) {
                     toast.error(e instanceof Error ? e.message : "Failed to generate seed");
                   } finally {
                     setIsGeneratingMnemonic(false);
                   }
                 }}
-                className="inline-flex items-center gap-1.5 text-sm font-medium text-[#24DDA2] hover:underline disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#C4B5FD] hover:underline disabled:opacity-50"
               >
-                <Sparkles className="h-4 w-4" />
-                Generate 12 words
+                <Sparkles className="h-3.5 w-3.5" />
+                Generate new PQ seed
               </button>
             </div>
           </div>
@@ -410,8 +642,8 @@ export function VaultUnlockPanel({
             value={mnemonic}
             onChange={(e) => setMnemonic(e.target.value)}
             autoComplete="off"
-            placeholder="Enter or generate a 12-word BIP-39 recovery phrase…"
-            className="w-full rounded-xl border border-white/15 bg-[#070B14] p-3.5 font-mono text-sm leading-relaxed text-white placeholder-[#9EB0CE]/50 focus:border-[#24DDA2] focus:outline-none"
+            placeholder="Generate a new 12-word PQ seed or paste an existing SphincsVault seed…"
+            className="w-full rounded-xl border border-white/15 bg-[#070B14] p-3.5 font-mono text-sm leading-relaxed text-white placeholder-[#9EB0CE]/50 focus:border-[#A794FF] focus:outline-none"
           />
 
           {!showMnemonicPass ? (
@@ -429,7 +661,7 @@ export function VaultUnlockPanel({
               onChange={(e) => setMnemonicPass(e.target.value)}
               autoComplete="off"
               placeholder="Optional BIP-39 passphrase"
-              className="w-full rounded-xl border border-white/15 bg-[#070B14] px-4 py-3 font-mono text-sm text-white placeholder-[#9EB0CE]/50 focus:border-[#24DDA2] focus:outline-none"
+              className="w-full rounded-xl border border-white/15 bg-[#070B14] px-4 py-3 font-mono text-sm text-white placeholder-[#9EB0CE]/50 focus:border-[#A794FF] focus:outline-none"
             />
           )}
 
@@ -437,147 +669,10 @@ export function VaultUnlockPanel({
             type="button"
             disabled={isBusy}
             onClick={handleMnemonicUnlock}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#12C87E] px-5 py-3.5 text-base font-semibold text-[#070B14] transition hover:bg-[#24DDA2] disabled:opacity-60"
-          >
-            <ShieldCheck className="h-5 w-5" />
-            Open Vault
-          </button>
-        </div>
-      )}
-
-      {/* Tab 2: Wallet-Anchored + Quantum Passphrase */}
-      {tab === "wallet-passphrase" && (
-        <div className="space-y-4">
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-sm font-medium text-white">Quantum Passphrase</label>
-              <button
-                type="button"
-                disabled={isGeneratingMnemonic}
-                onClick={async () => {
-                  setIsGeneratingMnemonic(true);
-                  try {
-                    const gen = await getVaultWorker().generateMnemonic(12);
-                    setQuantumPass(gen);
-                    setConfirmPass(gen);
-                    setSkipConfirm(false);
-                    setShowPass(true);
-                    toast.info("Generated 12-word phrase — write it down safely!");
-                  } catch (e) {
-                    toast.error(e instanceof Error ? e.message : "Failed to generate phrase");
-                  } finally {
-                    setIsGeneratingMnemonic(false);
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 text-sm font-medium text-[#C4B5FD] hover:underline disabled:opacity-50"
-              >
-                <Sparkles className="h-4 w-4" />
-                Generate 12 words
-              </button>
-            </div>
-
-            <div className="relative">
-              <input
-                type={showPass ? "text" : "password"}
-                value={quantumPass}
-                onChange={(e) => setQuantumPass(e.target.value)}
-                autoComplete="off"
-                placeholder="Enter or generate a 12-word passphrase…"
-                className="w-full rounded-xl border border-white/15 bg-[#070B14] py-3 pl-4 pr-20 font-mono text-sm text-white placeholder-[#9EB0CE]/50 focus:border-[#A794FF] focus:outline-none"
-              />
-              <div className="absolute right-2.5 top-1/2 flex -translate-y-1/2 items-center gap-1">
-                {quantumPass && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(quantumPass);
-                      toast.success("Passphrase copied");
-                    }}
-                    className="rounded-lg p-1.5 text-[#9EB0CE] hover:text-white"
-                    title="Copy"
-                  >
-                    <Copy className="h-4 w-4" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setShowPass((v) => !v)}
-                  className="rounded-lg p-1.5 text-[#9EB0CE] hover:text-white"
-                  title={showPass ? "Hide" : "Show"}
-                >
-                  {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
-              </div>
-            </div>
-
-            {hasTypedPass && !skipConfirm && (
-              <input
-                type={showPass ? "text" : "password"}
-                value={confirmPass}
-                onChange={(e) => setConfirmPass(e.target.value)}
-                autoComplete="off"
-                placeholder="Confirm passphrase"
-                className={`w-full rounded-xl border bg-[#070B14] px-4 py-3 font-mono text-sm text-white placeholder-[#9EB0CE]/50 focus:outline-none ${
-                  confirmPass && confirmPass.trim() !== quantumPass.trim()
-                    ? "border-red-500/70"
-                    : "border-white/15 focus:border-[#A794FF]"
-                }`}
-              />
-            )}
-
-            {hasTypedPass && (
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span
-                  className={
-                    passStrength.tier === "quantum-safe"
-                      ? "font-medium text-[#24DDA2]"
-                      : passStrength.tier === "strong"
-                        ? "text-emerald-300"
-                        : passStrength.tier === "moderate"
-                          ? "text-amber-300"
-                          : "text-red-400"
-                  }
-                >
-                  {passStrength.label}
-                </span>
-                <label className="flex cursor-pointer items-center gap-1.5 text-[#9EB0CE]">
-                  <input
-                    type="checkbox"
-                    checked={skipConfirm}
-                    onChange={(e) => setSkipConfirm(e.target.checked)}
-                    className="h-3.5 w-3.5 accent-[#A794FF]"
-                  />
-                  Returning user
-                </label>
-              </div>
-            )}
-
-            {hasTypedPass && isPassBelowPq && (
-              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-100">
-                <input
-                  type="checkbox"
-                  checked={allowWeakPass}
-                  onChange={(e) => setAllowWeakPass(e.target.checked)}
-                  className="mt-0.5 h-3.5 w-3.5 accent-amber-500"
-                />
-                <span>
-                  ~{passStrength.bits} bits is below the {QUANTUM_SAFE_MIN_BITS}-bit PQ target
-                  (allow for testing).
-                </span>
-              </label>
-            )}
-          </div>
-
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={handleWalletUnlock}
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#A794FF] px-5 py-3.5 text-base font-semibold text-[#070B14] transition hover:bg-[#b89dfc] disabled:opacity-60"
           >
-            <Lock className="h-5 w-5" />
-            {connected
-              ? `Unlock with Wallet (${address?.slice(0, 14)}…)`
-              : "Connect Wallet to Unlock"}
+            <ShieldCheck className="h-5 w-5" />
+            Open Standalone PQ Vault
           </button>
         </div>
       )}
@@ -589,7 +684,7 @@ export function VaultUnlockPanel({
             rows={3}
             value={importInput}
             onChange={(e) => setImportInput(e.target.value)}
-            placeholder="Paste 32B public key hex, 48B seed / 64B secret key hex, or encrypted backup JSON…"
+            placeholder="Paste 32B SLH-DSA public key hex, 48B seed / 64B secret key hex, or encrypted backup JSON…"
             className="w-full rounded-xl border border-white/15 bg-[#070B14] p-3.5 font-mono text-sm leading-relaxed text-white placeholder-[#9EB0CE]/50 focus:border-sky-400 focus:outline-none"
           />
 
