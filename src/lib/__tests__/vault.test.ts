@@ -32,6 +32,7 @@ import {
   encodeBitauthIdeImportUrl,
 } from "../vault/bitauth-template";
 import { buildSlhDsaCheckDataSigScript, compileVaultContract, encodeMinimalPush } from "../vault/script";
+import { inspectBip39Words } from "../vault/public";
 import {
   buildWalletAnchorMessage,
   computeWalletAnchor,
@@ -1323,4 +1324,61 @@ describe("Pure BCH Script FIPS 205 SLH-DSA-SHA2-128s Vault + @bitauth/libauth BC
     expect(chipSigned.libauthVerification.consensusValid).toBe(true);
     expect(chipSigned.inputs[0].vmMetrics.signatureCheckCount).toBe(0);
   }, 60_000);
+
+  it("inspectBip39Words validates 12/24-word BIP-39 wordlists, checksums, spelling suggestions, and formatting drift", () => {
+    // 1. Generated 12-word & 24-word mnemonics pass wordlist & SHA-256 checksum
+    const m12 = generatePqVaultMnemonic(128);
+    const c12 = inspectBip39Words(m12);
+    expect(c12.looksLikeBip39).toBe(true);
+    expect(c12.validWordCount).toBe(true);
+    expect(c12.invalidWords).toEqual([]);
+    expect(c12.checksumValid).toBe(true);
+    expect(c12.hasFormattingDrift).toBe(false);
+
+    const m24 = generatePqVaultMnemonic(256);
+    const c24 = inspectBip39Words(m24);
+    expect(c24.looksLikeBip39).toBe(true);
+    expect(c24.validWordCount).toBe(true);
+    expect(c24.invalidWords).toEqual([]);
+    expect(c24.checksumValid).toBe(true);
+
+    // 2. Typo into non-wordlist word flags exact 1-based position and suggests the right word
+    const typoPhrase =
+      "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon tornad about";
+    const cTypo = inspectBip39Words(typoPhrase);
+    expect(cTypo.looksLikeBip39).toBe(true);
+    expect(cTypo.invalidWords.length).toBe(1);
+    expect(cTypo.invalidWords[0].index).toBe(11);
+    expect(cTypo.invalidWords[0].word).toBe("tornad");
+    expect(cTypo.invalidWords[0].suggestions).toContain("tornado");
+    expect(cTypo.checksumValid).toBe(null);
+
+    // 3. Valid English BIP-39 words with wrong checksum (standard vector with last word altered)
+    const validVec =
+      "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    expect(inspectBip39Words(validVec).checksumValid).toBe(true);
+    const badChecksumVec =
+      "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon above";
+    const cBadCs = inspectBip39Words(badChecksumVec);
+    expect(cBadCs.invalidWords).toEqual([]);
+    expect(cBadCs.validWordCount).toBe(true);
+    expect(cBadCs.checksumValid).toBe(false);
+
+    // 4. Dropped word (11 words) flagged cleanly
+    const c11 = inspectBip39Words(validVec.split(" ").slice(0, 11).join(" "));
+    expect(c11.looksLikeBip39).toBe(true);
+    expect(c11.validWordCount).toBe(false);
+    expect(c11.wordCount).toBe(11);
+
+    // 5. Formatting drift (uppercase / double spaces) detected and normalized
+    const drifted = "Abandon  abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const cDrift = inspectBip39Words(drifted);
+    expect(cDrift.hasFormattingDrift).toBe(true);
+    expect(cDrift.normalized).toBe(validVec);
+    expect(cDrift.checksumValid).toBe(true);
+
+    // 6. Custom non-BIP-39 passphrase does NOT trigger false BIP-39 typo warnings
+    const custom = inspectBip39Words("My!Custom-Quantum_Pass#2026");
+    expect(custom.looksLikeBip39).toBe(false);
+  });
 });

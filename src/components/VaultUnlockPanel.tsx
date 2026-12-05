@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
   AlertTriangle,
+  ArrowLeft,
   Check,
   CheckCircle2,
   Copy,
@@ -27,10 +28,39 @@ import {
   buildWalletAnchorMessage,
   createWatchOnlyVault,
   estimatePassphraseBits,
+  inspectBip39Words,
 } from "@/lib/vault/public";
 import { getVaultWorker } from "@/lib/vault/worker-client";
-import { MAINNET_PROOFS } from "@/lib/network/config";
-import { truncateMiddle } from "@/lib/format";
+import { BCH_NETWORKS, MAINNET_PROOFS } from "@/lib/network/config";
+import { formatSatsToBch, truncateMiddle } from "@/lib/format";
+
+export interface UnlockSkewWarning {
+  /** True when unlocking a specific target vault (e.g. from Withdraw tab) and derived address mismatched. */
+  hardReject: boolean;
+  /** Distinct human-readable skew markers, e.g. ["Address Skew", "Balance Skew", "0 Balance · 0 Txs"]. */
+  markers: string[];
+  title: string;
+  explanation: string;
+  derivedLabel: string;
+  derivedAddress: string;
+  derivedBalanceSat: string;
+  derivedTxCount: number;
+  expectedVault?: {
+    label: string;
+    address: string;
+    balanceSat: string;
+  };
+}
+
+function replaceWordAtPosition(text: string, oneBasedIdx: number, replacement: string): string {
+  const words = text
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length > 0);
+  if (oneBasedIdx < 1 || oneBasedIdx > words.length) return text;
+  words[oneBasedIdx - 1] = replacement;
+  return words.join(" ");
+}
 
 type PrimaryIntent = "create" | "open" | "import";
 type DerivationMethod = "wallet-passphrase" | "pq-mnemonic";
@@ -40,6 +70,9 @@ export function VaultUnlockPanel({
   progress,
   canClose = false,
   unlockOnlyTarget = null,
+  skewWarning = null,
+  onDismissSkewWarning,
+  onConfirmSkewUnlock,
   onClose,
   onOpenConnectModal,
   onUnlockWithWallet,
@@ -52,18 +85,21 @@ export function VaultUnlockPanel({
   progress: { stage: string; fraction: number } | null;
   canClose?: boolean;
   unlockOnlyTarget?: VaultRecord | null;
+  skewWarning?: UnlockSkewWarning | null;
+  onDismissSkewWarning?: () => void;
+  onConfirmSkewUnlock?: () => void;
   onClose?: () => void;
   onOpenConnectModal: () => void;
   onUnlockWithWallet: (
     signatureBase64: string,
     passphrase: string,
     intent: "create" | "open"
-  ) => Promise<void>;
+  ) => Promise<"committed" | "skew">;
   onUnlockWithMnemonic: (
     mnemonic: string,
     passphrase: string,
     intent: "create" | "open"
-  ) => Promise<void>;
+  ) => Promise<"committed" | "skew">;
   onAddWatchVault: (vault: VaultRecord) => void;
   onImportSecret: (params: {
     seckeyOrSeedHex: string;
@@ -76,6 +112,7 @@ export function VaultUnlockPanel({
   }) => Promise<void>;
 }) {
   const { connected, address, walletName, network, signMessage } = useWallet();
+  const netCfg = BCH_NETWORKS[network];
   const isUnlockOnly = Boolean(unlockOnlyTarget);
   const [intent, setIntent] = useState<PrimaryIntent>(
     isUnlockOnly || canClose ? "open" : "create"
@@ -88,6 +125,7 @@ export function VaultUnlockPanel({
   const [quantumPass, setQuantumPass] = useState("");
   const [showPass, setShowPass] = useState(true);
   const [allowWeakPass, setAllowWeakPass] = useState(false);
+  const [allowCustomNonBip39, setAllowCustomNonBip39] = useState(false);
   const [confirmedSavedPass, setConfirmedSavedPass] = useState(false);
 
   // Method 2: Standalone Dedicated PQ Seed (zero wallet connection)
@@ -130,6 +168,23 @@ export function VaultUnlockPanel({
   const passStrength = estimatePassphraseBits(quantumPass);
   const isPassBelowPq = passStrength.bits < QUANTUM_SAFE_MIN_BITS;
 
+  const passWordCheck = useMemo(() => inspectBip39Words(quantumPass), [quantumPass]);
+  const mnemonicWordCheck = useMemo(() => inspectBip39Words(mnemonic), [mnemonic]);
+
+  // Flag potential typos when a Quantum Passphrase looks like a BIP-39 word list
+  // (unknown words, wrong word count like 11/13, or invalid BIP-39 SHA-256 checksum).
+  const passHasBip39Typo =
+    passWordCheck.looksLikeBip39 &&
+    (passWordCheck.invalidWords.length > 0 ||
+      !passWordCheck.validWordCount ||
+      passWordCheck.checksumValid === false);
+
+  const mnemonicHasTypo =
+    hasTypedMnemonic &&
+    (mnemonicWordCheck.invalidWords.length > 0 ||
+      !mnemonicWordCheck.validWordCount ||
+      mnemonicWordCheck.checksumValid === false);
+
   const isEncryptedBackupJson = (() => {
     const t = importInput.trim();
     if (!t.startsWith("{")) return false;
@@ -150,6 +205,7 @@ export function VaultUnlockPanel({
     setBackupDecryptPass("");
     setShowPass(true);
     setAllowWeakPass(false);
+    setAllowCustomNonBip39(false);
     setConfirmedSavedPass(false);
     setConfirmedSavedSeed(false);
   };
@@ -174,6 +230,25 @@ export function VaultUnlockPanel({
           ? "Generate a 12-word Quantum Passphrase or enter a strong passphrase for your new vault."
           : "Enter the Quantum Passphrase you saved when creating your vault."
       );
+      return;
+    }
+    if (passHasBip39Typo && !allowCustomNonBip39) {
+      if (passWordCheck.invalidWords.length > 0) {
+        const first = passWordCheck.invalidWords[0];
+        const hint =
+          first.suggestions.length > 0 ? ` (did you mean "${first.suggestions[0]}"?)` : "";
+        setError(
+          `Word #${first.index} "${first.word}" is not in the BIP-39 English word list${hint}. Fix the typo or check the custom passphrase override.`
+        );
+      } else if (!passWordCheck.validWordCount) {
+        setError(
+          `${passWordCheck.wordCount} words entered — generated BIP-39 phrases have 12 (or 24) words. Check for a missing/extra word or check the custom passphrase override.`
+        );
+      } else {
+        setError(
+          "BIP-39 checksum failed — two words may be swapped or one word mistyped as another valid word. Double-check your phrase or check the custom passphrase override."
+        );
+      }
       return;
     }
     if (isPassBelowPq && !allowWeakPass) {
@@ -207,8 +282,10 @@ export function VaultUnlockPanel({
         );
       }
 
-      await onUnlockWithWallet(sig1, trimmedPass, isCreating ? "create" : "open");
-      clearSensitiveInputs();
+      const outcome = await onUnlockWithWallet(sig1, trimmedPass, isCreating ? "create" : "open");
+      if (outcome === "committed") {
+        clearSensitiveInputs();
+      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Failed to unlock vaults";
       setError(msg);
@@ -227,6 +304,27 @@ export function VaultUnlockPanel({
       );
       return;
     }
+    if (mnemonicWordCheck.invalidWords.length > 0) {
+      const first = mnemonicWordCheck.invalidWords[0];
+      const hint =
+        first.suggestions.length > 0 ? ` (did you mean "${first.suggestions[0]}"?)` : "";
+      setError(
+        `Word #${first.index} "${first.word}" is not in the BIP-39 English word list${hint}.`
+      );
+      return;
+    }
+    if (!mnemonicWordCheck.validWordCount) {
+      setError(
+        `${mnemonicWordCheck.wordCount} words entered — a valid BIP-39 PQ seed must have 12 (or 24) words.`
+      );
+      return;
+    }
+    if (mnemonicWordCheck.checksumValid === false) {
+      setError(
+        "BIP-39 checksum failed — all words are in the English list, but a word is wrong or two words are swapped."
+      );
+      return;
+    }
     if (isCreating && !confirmedSavedSeed) {
       setError(
         "Save your 12-word PQ seed locally/offline and check the confirmation box first — the browser does not store anything and there is no recovery possible without it."
@@ -239,8 +337,10 @@ export function VaultUnlockPanel({
         setError(validation.error || "Enter a valid 12-word (or 24-word) BIP-39 PQ seed.");
         return;
       }
-      await onUnlockWithMnemonic(trimmed, mnemonicPass, isCreating ? "create" : "open");
-      clearSensitiveInputs();
+      const outcome = await onUnlockWithMnemonic(trimmed, mnemonicPass, isCreating ? "create" : "open");
+      if (outcome === "committed") {
+        clearSensitiveInputs();
+      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Failed to unlock vault";
       setError(msg);
@@ -381,8 +481,120 @@ export function VaultUnlockPanel({
         )}
       </div>
 
-      {/* Primary Intent: hidden when unlocking a specific vault from Withdraw */}
-      {!isUnlockOnly && (
+      {/* Skew Guard Interstitial: Address Skew / Balance Skew / Zero-History Detection */}
+      {skewWarning ? (
+        <div className="space-y-4">
+          <div
+            className={`rounded-xl border p-4 ${
+              skewWarning.hardReject
+                ? "border-red-400/50 bg-red-500/12"
+                : "border-amber-400/50 bg-amber-500/12"
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <ShieldAlert
+                className={`h-5 w-5 shrink-0 ${
+                  skewWarning.hardReject ? "text-red-300" : "text-amber-300"
+                }`}
+              />
+              <h2 className="text-base font-semibold text-white">{skewWarning.title}</h2>
+            </div>
+
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              {skewWarning.markers.map((marker) => (
+                <span
+                  key={marker}
+                  className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                    skewWarning.hardReject
+                      ? "bg-red-500/25 text-red-100"
+                      : "bg-amber-500/25 text-amber-100"
+                  }`}
+                >
+                  {marker}
+                </span>
+              ))}
+            </div>
+
+            <p className="mt-2.5 text-xs leading-relaxed text-[#D3DDF0]">
+              {skewWarning.explanation}
+            </p>
+          </div>
+
+          {/* Expected vs Derived Address & Balance Comparison */}
+          <div className="space-y-2.5 rounded-xl border border-white/12 bg-[#0A101D] p-4 text-xs">
+            {skewWarning.expectedVault && (
+              <div className="rounded-lg border border-[#24DDA2]/30 bg-[#12C87E]/8 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[#24DDA2]">
+                    Expected Vault ({skewWarning.expectedVault.label})
+                  </span>
+                  <span className="tabular-nums font-mono font-semibold text-white">
+                    {formatSatsToBch(BigInt(skewWarning.expectedVault.balanceSat), netCfg.ticker)}
+                  </span>
+                </div>
+                <div className="mt-1 break-all font-mono text-[11px] text-[#D3DDF0]">
+                  {skewWarning.expectedVault.address}
+                </div>
+              </div>
+            )}
+
+            <div className="rounded-lg border border-white/10 bg-[#070B14] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-amber-200">
+                  Derived from Entered Secret ({skewWarning.derivedLabel})
+                </span>
+                <span className="tabular-nums font-mono font-semibold text-[#9EB0CE]">
+                  {formatSatsToBch(BigInt(skewWarning.derivedBalanceSat), netCfg.ticker)} ·{" "}
+                  {skewWarning.derivedTxCount} tx{skewWarning.derivedTxCount === 1 ? "" : "s"}
+                </span>
+              </div>
+              <div className="mt-1 break-all font-mono text-[11px] text-[#9EB0CE]">
+                {skewWarning.derivedAddress}
+              </div>
+            </div>
+          </div>
+
+          <ul className="space-y-1 pl-4 text-xs text-[#9EB0CE] list-disc">
+            <li>Check for a mistyped word, swapped word order, capitalization, or extra spaces.</li>
+            <li>
+              Confirm you picked the same method used during creation (
+              <strong className="text-white">Wallet + Passphrase</strong> vs{" "}
+              <strong className="text-white">Standalone PQ Seed</strong>).
+            </li>
+            <li>
+              Confirm the same BCH wallet address and network (
+              <strong className="text-white">{netCfg.name}</strong>) are active.
+            </li>
+          </ul>
+
+          <div className="flex flex-col gap-2.5 sm:flex-row">
+            <button
+              type="button"
+              onClick={() => onDismissSkewWarning?.()}
+              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#12C87E] px-4 py-3 text-sm font-semibold text-[#070B14] transition hover:bg-[#24DDA2]"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Go Back &amp; Fix Secret
+            </button>
+
+            {!skewWarning.hardReject && onConfirmSkewUnlock && (
+              <button
+                type="button"
+                onClick={() => {
+                  onConfirmSkewUnlock();
+                  clearSensitiveInputs();
+                }}
+                className="rounded-xl border border-white/15 bg-[#0A101D] px-4 py-3 text-sm font-medium text-[#D3DDF0] transition hover:border-white/30 hover:text-white"
+              >
+                Open Derived Vault Anyway
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Primary Intent: hidden when unlocking a specific vault from Withdraw */}
+          {!isUnlockOnly && (
         <div className="mb-5 grid grid-cols-3 gap-1.5 rounded-xl border border-white/10 bg-[#0A101D] p-1">
           <button
             type="button"
@@ -665,6 +877,7 @@ export function VaultUnlockPanel({
                         onChange={(e) => {
                           const clean = e.target.value.replace(/[\r\n]+/g, " ");
                           setQuantumPass(clean);
+                          setAllowCustomNonBip39(false);
                           setConfirmedSavedPass(false);
                         }}
                         onKeyDown={(e) => {
@@ -727,6 +940,101 @@ export function VaultUnlockPanel({
                         >
                           {passStrength.label}
                         </span>
+                        {passWordCheck.looksLikeBip39 &&
+                          passWordCheck.invalidWords.length === 0 &&
+                          passWordCheck.checksumValid === true &&
+                          !passWordCheck.hasFormattingDrift && (
+                            <span className="inline-flex items-center gap-1 font-medium text-[#24DDA2]">
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              BIP-39 wordlist &amp; checksum valid
+                            </span>
+                          )}
+                      </div>
+                    )}
+
+                    {/* Live BIP-39 Wordlist, Checksum & Formatting Guard for Quantum Passphrase */}
+                    {hasTypedPass &&
+                      passWordCheck.looksLikeBip39 &&
+                      passWordCheck.hasFormattingDrift && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-100">
+                          <span>
+                            Extra spaces or uppercase letters detected — passphrases are
+                            case/space-sensitive and will derive a different vault.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setQuantumPass(passWordCheck.normalized)}
+                            className="shrink-0 rounded-lg bg-amber-400/20 px-2.5 py-1 font-semibold text-amber-200 hover:bg-amber-400/30"
+                          >
+                            Fix spacing &amp; case
+                          </button>
+                        </div>
+                      )}
+
+                    {hasTypedPass && passHasBip39Typo && (
+                      <div className="space-y-2.5 rounded-xl border border-red-400/45 bg-red-500/10 p-3 text-xs text-red-100">
+                        {passWordCheck.invalidWords.length > 0 ? (
+                          <div className="space-y-1.5">
+                            <div className="font-semibold text-red-200">
+                              Not in BIP-39 word list ({passWordCheck.invalidWords.length} word
+                              {passWordCheck.invalidWords.length === 1 ? "" : "s"}):
+                            </div>
+                            {passWordCheck.invalidWords.slice(0, 4).map((issue) => (
+                              <div
+                                key={`${issue.index}:${issue.word}`}
+                                className="flex flex-wrap items-center gap-1.5"
+                              >
+                                <span className="font-mono text-white">
+                                  #{issue.index} &ldquo;{issue.word}&rdquo;
+                                </span>
+                                {issue.suggestions.length > 0 && (
+                                  <>
+                                    <span className="text-red-200/80">→ try:</span>
+                                    {issue.suggestions.map((sug) => (
+                                      <button
+                                        key={sug}
+                                        type="button"
+                                        onClick={() => {
+                                          setQuantumPass(
+                                            replaceWordAtPosition(quantumPass, issue.index, sug)
+                                          );
+                                          setAllowCustomNonBip39(false);
+                                        }}
+                                        className="rounded-md border border-red-300/35 bg-red-500/20 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white hover:bg-red-500/35"
+                                      >
+                                        {sug}
+                                      </button>
+                                    ))}
+                                  </>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        ) : !passWordCheck.validWordCount ? (
+                          <div>
+                            <strong className="text-red-200">
+                              {passWordCheck.wordCount} words entered
+                            </strong>{" "}
+                            — generated BIP-39 phrases have 12 (or 24) words. Check for a dropped
+                            or duplicated word.
+                          </div>
+                        ) : (
+                          <div>
+                            <strong className="text-red-200">BIP-39 checksum mismatch:</strong> all{" "}
+                            {passWordCheck.wordCount} words are valid English BIP-39 words, but two
+                            words may be swapped or one word mistyped as another.
+                          </div>
+                        )}
+
+                        <label className="flex cursor-pointer items-center gap-2 border-t border-red-400/25 pt-2 text-red-100/90">
+                          <input
+                            type="checkbox"
+                            checked={allowCustomNonBip39}
+                            onChange={(e) => setAllowCustomNonBip39(e.target.checked)}
+                            className="h-3.5 w-3.5 accent-red-400"
+                          />
+                          <span>This is an intentional custom non-BIP-39 passphrase</span>
+                        </label>
                       </div>
                     )}
 
@@ -764,7 +1072,11 @@ export function VaultUnlockPanel({
 
                     <button
                       type="button"
-                      disabled={isBusy || (isCreating && (!hasTypedPass || !confirmedSavedPass))}
+                      disabled={
+                        isBusy ||
+                        (passHasBip39Typo && !allowCustomNonBip39) ||
+                        (isCreating && (!hasTypedPass || !confirmedSavedPass))
+                      }
                       onClick={handleWalletUnlock}
                       className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#12C87E] px-5 py-3 text-sm font-semibold text-[#070B14] transition hover:bg-[#24DDA2] disabled:opacity-50"
                     >
@@ -874,8 +1186,72 @@ export function VaultUnlockPanel({
                     ? "Click “Generate new PQ seed” to create a 12-word SphincsVault seed…"
                     : "Paste your saved 12-word SphincsVault PQ seed…"
                 }
-                className="w-full rounded-xl border border-white/15 bg-[#070B14] p-3.5 font-mono text-sm leading-relaxed text-white placeholder-[#9EB0CE]/50 focus:border-[#A794FF] focus:outline-none"
+                className={`w-full rounded-xl border bg-[#070B14] p-3.5 font-mono text-sm leading-relaxed text-white placeholder-[#9EB0CE]/50 focus:outline-none ${
+                  mnemonicHasTypo
+                    ? "border-red-400/60 focus:border-red-400"
+                    : hasTypedMnemonic && mnemonicWordCheck.checksumValid === true
+                      ? "border-[#24DDA2]/50 focus:border-[#24DDA2]"
+                      : "border-white/15 focus:border-[#A794FF]"
+                }`}
               />
+
+              {/* Live BIP-39 Wordlist & Checksum Validator for Standalone PQ Seed */}
+              {hasTypedMnemonic &&
+                (mnemonicWordCheck.invalidWords.length > 0 ? (
+                  <div className="space-y-1.5 rounded-xl border border-red-400/45 bg-red-500/10 p-3 text-xs text-red-100">
+                    <div className="font-semibold text-red-200">
+                      Word list check failed ({mnemonicWordCheck.invalidWords.length} unknown word
+                      {mnemonicWordCheck.invalidWords.length === 1 ? "" : "s"}):
+                    </div>
+                    {mnemonicWordCheck.invalidWords.slice(0, 4).map((issue) => (
+                      <div
+                        key={`${issue.index}:${issue.word}`}
+                        className="flex flex-wrap items-center gap-1.5"
+                      >
+                        <span className="font-mono text-white">
+                          #{issue.index} &ldquo;{issue.word}&rdquo;
+                        </span>
+                        {issue.suggestions.length > 0 && (
+                          <>
+                            <span className="text-red-200/80">→ try:</span>
+                            {issue.suggestions.map((sug) => (
+                              <button
+                                key={sug}
+                                type="button"
+                                onClick={() =>
+                                  setMnemonic(replaceWordAtPosition(mnemonic, issue.index, sug))
+                                }
+                                className="rounded-md border border-red-300/35 bg-red-500/20 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white hover:bg-red-500/35"
+                              >
+                                {sug}
+                              </button>
+                            ))}
+                          </>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : !mnemonicWordCheck.validWordCount ? (
+                  <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100">
+                    <strong className="text-amber-200">
+                      {mnemonicWordCheck.wordCount} word
+                      {mnemonicWordCheck.wordCount === 1 ? "" : "s"} entered
+                    </strong>{" "}
+                    — a BIP-39 PQ seed must have 12 (or 24) words.
+                  </div>
+                ) : mnemonicWordCheck.checksumValid === false ? (
+                  <div className="rounded-xl border border-red-400/45 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-100">
+                    <strong className="text-red-200">BIP-39 checksum mismatch:</strong> all{" "}
+                    {mnemonicWordCheck.wordCount} words are in the English list, but a word is
+                    wrong or two words are swapped.
+                  </div>
+                ) : (
+                  <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[#24DDA2]">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Valid {mnemonicWordCheck.wordCount}-word BIP-39 seed (word list &amp; checksum
+                    verified)
+                  </div>
+                ))}
 
               {isCreating && hasTypedMnemonic && (
                 <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-red-400/45 bg-red-500/10 p-3.5 text-xs leading-relaxed text-red-100">
@@ -922,7 +1298,11 @@ export function VaultUnlockPanel({
 
               <button
                 type="button"
-                disabled={isBusy || (isCreating && (!hasTypedMnemonic || !confirmedSavedSeed))}
+                disabled={
+                  isBusy ||
+                  mnemonicHasTypo ||
+                  (isCreating && (!hasTypedMnemonic || !confirmedSavedSeed))
+                }
                 onClick={handleMnemonicUnlock}
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#A794FF] px-5 py-3.5 text-base font-semibold text-[#070B14] transition hover:bg-[#b89dfc] disabled:opacity-50"
               >
@@ -1006,6 +1386,8 @@ export function VaultUnlockPanel({
             </button>
           </div>
         </div>
+      )}
+        </>
       )}
 
       {/* Progress */}

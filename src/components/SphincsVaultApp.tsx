@@ -64,7 +64,7 @@ import {
 import { type VaultCryptoProgress, getVaultWorker } from "@/lib/vault/worker-client";
 import { formatSatsToBch, hexToAsciiPreview, truncateMiddle } from "@/lib/format";
 import { WalletConnectModal } from "./WalletConnectModal";
-import { VaultUnlockPanel } from "./VaultUnlockPanel";
+import { type UnlockSkewWarning, VaultUnlockPanel } from "./VaultUnlockPanel";
 import { DepositTab } from "./DepositTab";
 import { WithdrawTab } from "./WithdrawTab";
 
@@ -221,6 +221,15 @@ export function SphincsVaultApp() {
   const [activityEvents, setActivityEvents] = useState<VaultActivityEvent[]>([]);
   const [showUnlockPanel, setShowUnlockPanel] = useState(true);
   const [unlockTargetVault, setUnlockTargetVault] = useState<VaultRecord | null>(null);
+  const [skewWarning, setSkewWarning] = useState<UnlockSkewWarning | null>(null);
+  const [pendingSkewUnlock, setPendingSkewUnlock] = useState<{
+    session: ActiveSessionMeta;
+    intent: "create" | "open";
+    kept: VaultRecord[];
+    utxoMap: Record<string, FulcrumUtxo[]>;
+    histMap: Record<string, FulcrumHistoryItem[]>;
+    selectVaultId: string;
+  } | null>(null);
   const [isDeriving, setIsDeriving] = useState(false);
   const [deriveProgress, setDeriveProgress] = useState<VaultCryptoProgress | null>(null);
 
@@ -263,6 +272,8 @@ export function SphincsVaultApp() {
     setBcmrPrefsNetwork(network);
     setMasterSession(null);
     setUnlockTargetVault(null);
+    setSkewWarning(null);
+    setPendingSkewUnlock(null);
     setIsDeriving(false);
     setDeriveProgress(null);
     setBcmrByCategory({});
@@ -564,21 +575,253 @@ export function SphincsVaultApp() {
         return null;
       }
 
+      const totalBalanceSat = kept.reduce(
+        (sum, v) => sum + (utxoMap[v.id] ?? []).reduce((s, u) => s + BigInt(u.value), 0n),
+        0n
+      );
+      const totalTxCount = kept.reduce((sum, v) => sum + (histMap[v.id]?.length ?? 0), 0);
+
+      return {
+        kept,
+        usedCount: lastUsedIdx + 1,
+        utxoMap,
+        histMap,
+        totalBalanceSat,
+        totalTxCount,
+      };
+    },
+    [getTransport]
+  );
+
+  const commitDiscoveredUnlock = useCallback(
+    (payload: {
+      session: ActiveSessionMeta;
+      intent: "create" | "open";
+      kept: VaultRecord[];
+      utxoMap: Record<string, FulcrumUtxo[]>;
+      histMap: Record<string, FulcrumHistoryItem[]>;
+      selectVaultId?: string;
+    }) => {
+      const { session, intent, kept, utxoMap, histMap, selectVaultId } = payload;
+      setMasterSession(session);
       setVaultUtxosById((prev) => ({ ...prev, ...utxoMap }));
       setVaultHistoryById((prev) => ({ ...prev, ...histMap }));
       mergeVaults(kept, true);
-      return { kept, usedCount: lastUsedIdx + 1 };
+      if (selectVaultId) {
+        setActiveVaultId(selectVaultId);
+      }
+      const primary = kept.find((v) => v.id === selectVaultId) ?? kept[0];
+      if (primary) {
+        const netName = BCH_NETWORKS[session.network].name;
+        if (session.sourceMode === "wallet-passphrase") {
+          const wLabel = walletName ? `${walletName} wallet` : "connected BCH wallet";
+          appendActivityEvent({
+            network: session.network,
+            vaultId: primary.id,
+            kind: intent === "create" ? "vault_created" : "vault_unlocked",
+            title: intent === "create" ? "Vault Created" : "Vault Unlocked",
+            detail:
+              intent === "create"
+                ? `Created ${primary.label} from ${wLabel} + Quantum Passphrase on ${netName}. Keys stay in RAM only.`
+                : `Unlocked ${kept.length} vault(s) in Web Worker RAM using ${wLabel} + Quantum Passphrase.`,
+            badge: "Wallet + Passphrase",
+          });
+        } else {
+          appendActivityEvent({
+            network: session.network,
+            vaultId: primary.id,
+            kind: intent === "create" ? "vault_created" : "vault_unlocked",
+            title: intent === "create" ? "Vault Created" : "Vault Unlocked",
+            detail:
+              intent === "create"
+                ? `Created ${primary.label} from standalone 12-word PQ seed on ${netName} (no BCH wallet signature). Keys stay in RAM only.`
+                : `Unlocked ${kept.length} vault(s) in Web Worker RAM from standalone PQ seed.`,
+            badge: "Standalone PQ Seed",
+          });
+        }
+      }
+      setSkewWarning(null);
+      setPendingSkewUnlock(null);
+      setUnlockTargetVault(null);
+      setShowUnlockPanel(false);
+      toast.success(
+        intent === "create"
+          ? `Created ${primary?.label ?? "PQ Vault"}`
+          : `Unlocked ${kept.length} vault(s)`
+      );
     },
-    [getTransport, mergeVaults]
+    [mergeVaults, walletName, appendActivityEvent]
   );
+
+  const evaluateUnlockSkewAndCommit = useCallback(
+    async (params: {
+      session: ActiveSessionMeta;
+      intent: "create" | "open";
+      disc: {
+        kept: VaultRecord[];
+        usedCount: number;
+        utxoMap: Record<string, FulcrumUtxo[]>;
+        histMap: Record<string, FulcrumHistoryItem[]>;
+        totalBalanceSat: bigint;
+        totalTxCount: number;
+      };
+    }): Promise<"committed" | "skew"> => {
+      const { session, intent, disc } = params;
+      const derivedPrimary = disc.kept[0];
+
+      // 1. Targeted unlock (e.g. unlocking a specific locked vault from the Withdraw tab):
+      //    hard-reject if derived vaults do NOT contain the target vault's public key / address!
+      if (unlockTargetVault) {
+        const matchedTarget = disc.kept.find(
+          (v) => v.pubkey32Hex === unlockTargetVault.pubkey32Hex
+        );
+        if (matchedTarget) {
+          commitDiscoveredUnlock({
+            session,
+            intent: "open",
+            kept: disc.kept,
+            utxoMap: disc.utxoMap,
+            histMap: disc.histMap,
+            selectVaultId: matchedTarget.id,
+          });
+          return "committed";
+        }
+
+        // Wrong secret: wipe worker RAM immediately and never pollute vault list/cache
+        await getVaultWorker().lockAll();
+        setMasterSession(null);
+        const expectedSat = (vaultUtxosById[unlockTargetVault.id] ?? []).reduce(
+          (s, u) => s + BigInt(u.value),
+          0n
+        );
+        const markers: string[] = ["Address Skew"];
+        if (expectedSat > 0n && disc.totalBalanceSat === 0n) markers.push("Balance Skew");
+        if (disc.totalTxCount === 0) markers.push("0 Balance · 0 Txs");
+
+        setPendingSkewUnlock(null);
+        setSkewWarning({
+          hardReject: true,
+          markers,
+          title: `Entered secret does not match ${unlockTargetVault.label}`,
+          explanation:
+            "The passphrase/seed you entered derived a different post-quantum vault address. Signing keys were not loaded and your vault list was left unchanged.",
+          derivedLabel: derivedPrimary?.label ?? "PQ Vault #0",
+          derivedAddress: derivedPrimary?.tokenCashAddr ?? "",
+          derivedBalanceSat: disc.totalBalanceSat.toString(),
+          derivedTxCount: disc.totalTxCount,
+          expectedVault: {
+            label: unlockTargetVault.label,
+            address: unlockTargetVault.tokenCashAddr,
+            balanceSat: expectedSat.toString(),
+          },
+        });
+        toast.error(`Secret did not match ${unlockTargetVault.label} (address skew detected)`);
+        return "skew";
+      }
+
+      // 2. General "Open Existing": check both Address Skew (against known cached vaults)
+      //    and Balance / Zero-History Skew so typos cannot silently open an empty wrong wallet.
+      if (intent === "open" && derivedPrimary) {
+        const cachedOnNet = vaultsRef.current.filter((v) => v.network === session.network);
+        const cachedMatch = cachedOnNet.some((c) =>
+          disc.kept.some((d) => d.pubkey32Hex === c.pubkey32Hex)
+        );
+        const hasAddressSkew = cachedOnNet.length > 0 && !cachedMatch;
+        const hasZeroHistory = disc.totalBalanceSat === 0n && disc.totalTxCount === 0;
+
+        if (hasAddressSkew || hasZeroHistory) {
+          // Pick best reference cached vault (active vault or highest-balance cached vault)
+          let refVault: VaultRecord | undefined;
+          let refSat = 0n;
+          if (hasAddressSkew) {
+            for (const c of cachedOnNet) {
+              const s = (vaultUtxosById[c.id] ?? []).reduce((acc, u) => acc + BigInt(u.value), 0n);
+              if (!refVault || s > refSat || (s === refSat && c.id === activeVaultId)) {
+                refVault = c;
+                refSat = s;
+              }
+            }
+          }
+
+          const hasBalanceSkew = hasAddressSkew && refSat > 0n && disc.totalBalanceSat === 0n;
+          const markers: string[] = [];
+          if (hasAddressSkew) markers.push("Address Skew");
+          if (hasBalanceSkew) markers.push("Balance Skew");
+          if (hasZeroHistory) markers.push("0 Balance · 0 Txs");
+
+          setPendingSkewUnlock({
+            session,
+            intent,
+            kept: disc.kept,
+            utxoMap: disc.utxoMap,
+            histMap: disc.histMap,
+            selectVaultId: derivedPrimary.id,
+          });
+          setSkewWarning({
+            hardReject: false,
+            markers,
+            title: hasAddressSkew
+              ? "Derived vault address does not match your known vault"
+              : "No balance or transaction history found for this vault",
+            explanation: hasAddressSkew
+              ? "A single typo, wrong derivation method, or different BCH wallet derives a brand-new unrelated address. Review the addresses below before opening."
+              : "You selected Open Existing, but this derived vault has zero balance and zero on-chain history. A typo in your passphrase or seed will silently derive an empty vault.",
+            derivedLabel: derivedPrimary.label,
+            derivedAddress: derivedPrimary.tokenCashAddr,
+            derivedBalanceSat: disc.totalBalanceSat.toString(),
+            derivedTxCount: disc.totalTxCount,
+            ...(refVault
+              ? {
+                  expectedVault: {
+                    label: refVault.label,
+                    address: refVault.tokenCashAddr,
+                    balanceSat: refSat.toString(),
+                  },
+                }
+              : {}),
+          });
+          toast.warning("Possible typo detected — review derived address & balance before opening.");
+          return "skew";
+        }
+      }
+
+      // 3. Create New, or verified Open Existing match -> commit cleanly
+      commitDiscoveredUnlock({
+        session,
+        intent,
+        kept: disc.kept,
+        utxoMap: disc.utxoMap,
+        histMap: disc.histMap,
+        selectVaultId: derivedPrimary?.id,
+      });
+      return "committed";
+    },
+    [unlockTargetVault, vaultUtxosById, activeVaultId, commitDiscoveredUnlock]
+  );
+
+  const handleDismissSkewWarning = useCallback(async () => {
+    setSkewWarning(null);
+    if (pendingSkewUnlock) {
+      setPendingSkewUnlock(null);
+      await getVaultWorker().lockAll();
+      setMasterSession(null);
+    }
+  }, [pendingSkewUnlock]);
+
+  const handleConfirmSkewUnlock = useCallback(() => {
+    if (!pendingSkewUnlock) return;
+    commitDiscoveredUnlock(pendingSkewUnlock);
+  }, [pendingSkewUnlock, commitDiscoveredUnlock]);
 
   const handleUnlockWithWallet = async (
     signatureBase64: string,
     passphrase: string,
     intent: "create" | "open"
-  ) => {
+  ): Promise<"committed" | "skew"> => {
     const gen = sessionGenRef.current;
     const targetNet = network;
+    setSkewWarning(null);
+    setPendingSkewUnlock(null);
     setIsDeriving(true);
     try {
       const res = await getVaultWorker().unlockFromWallet({
@@ -594,54 +837,19 @@ export function SphincsVaultApp() {
       });
       if (sessionGenRef.current !== gen) {
         void getVaultWorker().lockAll();
-        return;
+        return "skew";
       }
       const session: ActiveSessionMeta = {
         sourceMode: "wallet-passphrase",
         quantumSafe: res.quantumSafe,
         network: targetNet,
       };
-      setMasterSession(session);
       const disc = await runGapLimitDiscovery(session, res.vaults, gen);
       if (!disc || sessionGenRef.current !== gen) {
         void getVaultWorker().lockAll();
-        return;
+        return "skew";
       }
-      const matchedTarget = unlockTargetVault
-        ? disc.kept.find((v) => v.id === unlockTargetVault.id)
-        : undefined;
-      if (matchedTarget) {
-        setActiveVaultId(matchedTarget.id);
-      }
-      const primary = matchedTarget ?? disc.kept[0];
-      if (primary) {
-        const wLabel = walletName ? `${walletName} wallet` : "connected BCH wallet";
-        const netName = BCH_NETWORKS[targetNet].name;
-        appendActivityEvent({
-          network: targetNet,
-          vaultId: primary.id,
-          kind: intent === "create" ? "vault_created" : "vault_unlocked",
-          title: intent === "create" ? "Vault Created" : "Vault Unlocked",
-          detail:
-            intent === "create"
-              ? `Created ${primary.label} from ${wLabel} + Quantum Passphrase on ${netName}. Keys stay in RAM only.`
-              : `Unlocked ${disc.kept.length} vault(s) in Web Worker RAM using ${wLabel} + Quantum Passphrase.`,
-          badge: "Wallet + Passphrase",
-        });
-      }
-      if (unlockTargetVault && !matchedTarget) {
-        toast.warning(
-          `Unlocked ${disc.kept.length} vault(s), but that wallet/passphrase did not match ${unlockTargetVault.label}.`
-        );
-      } else {
-        toast.success(
-          intent === "create"
-            ? `Created ${primary?.label ?? "PQ Vault"}`
-            : `Unlocked ${disc.kept.length} vault(s)`
-        );
-      }
-      setUnlockTargetVault(null);
-      setShowUnlockPanel(false);
+      return await evaluateUnlockSkewAndCommit({ session, intent, disc });
     } finally {
       if (sessionGenRef.current === gen) {
         setIsDeriving(false);
@@ -654,9 +862,11 @@ export function SphincsVaultApp() {
     mnemonic: string,
     passphrase: string,
     intent: "create" | "open"
-  ) => {
+  ): Promise<"committed" | "skew"> => {
     const gen = sessionGenRef.current;
     const targetNet = network;
+    setSkewWarning(null);
+    setPendingSkewUnlock(null);
     setIsDeriving(true);
     try {
       const res = await getVaultWorker().unlockFromMnemonic({
@@ -672,53 +882,19 @@ export function SphincsVaultApp() {
       });
       if (sessionGenRef.current !== gen) {
         void getVaultWorker().lockAll();
-        return;
+        return "skew";
       }
       const session: ActiveSessionMeta = {
         sourceMode: "pq-mnemonic",
         quantumSafe: true,
         network: targetNet,
       };
-      setMasterSession(session);
       const disc = await runGapLimitDiscovery(session, res.vaults, gen);
       if (!disc || sessionGenRef.current !== gen) {
         void getVaultWorker().lockAll();
-        return;
+        return "skew";
       }
-      const matchedTarget = unlockTargetVault
-        ? disc.kept.find((v) => v.id === unlockTargetVault.id)
-        : undefined;
-      if (matchedTarget) {
-        setActiveVaultId(matchedTarget.id);
-      }
-      const primary = matchedTarget ?? disc.kept[0];
-      if (primary) {
-        const netName = BCH_NETWORKS[targetNet].name;
-        appendActivityEvent({
-          network: targetNet,
-          vaultId: primary.id,
-          kind: intent === "create" ? "vault_created" : "vault_unlocked",
-          title: intent === "create" ? "Vault Created" : "Vault Unlocked",
-          detail:
-            intent === "create"
-              ? `Created ${primary.label} from standalone 12-word PQ seed on ${netName} (no BCH wallet signature). Keys stay in RAM only.`
-              : `Unlocked ${disc.kept.length} vault(s) in Web Worker RAM from standalone PQ seed.`,
-          badge: "Standalone PQ Seed",
-        });
-      }
-      if (unlockTargetVault && !matchedTarget) {
-        toast.warning(
-          `Unlocked ${disc.kept.length} vault(s), but that PQ seed did not match ${unlockTargetVault.label}.`
-        );
-      } else {
-        toast.success(
-          intent === "create"
-            ? `Created ${primary?.label ?? "PQ Vault"}`
-            : `Unlocked ${disc.kept.length} vault(s)`
-        );
-      }
-      setUnlockTargetVault(null);
-      setShowUnlockPanel(false);
+      return await evaluateUnlockSkewAndCommit({ session, intent, disc });
     } finally {
       if (sessionGenRef.current === gen) {
         setIsDeriving(false);
@@ -1308,7 +1484,11 @@ export function SphincsVaultApp() {
               progress={deriveProgress}
               canClose={vaults.length > 0}
               unlockOnlyTarget={unlockTargetVault}
+              skewWarning={skewWarning}
+              onDismissSkewWarning={() => void handleDismissSkewWarning()}
+              onConfirmSkewUnlock={handleConfirmSkewUnlock}
               onClose={() => {
+                void handleDismissSkewWarning();
                 setUnlockTargetVault(null);
                 setShowUnlockPanel(false);
               }}
@@ -1951,7 +2131,7 @@ export function SphincsVaultApp() {
           <span>SphincsVault · FIPS 205 SLH-DSA-128s · Zero secp256k1</span>
           <div className="flex items-center gap-3">
             <Link href="/docs" className="hover:text-[#24DDA2]">
-              Docs &amp; Opcodes
+              Docs and VM Script
             </Link>
             <span className="text-white/20">·</span>
             <span className="font-mono">sphincsvault.cash</span>

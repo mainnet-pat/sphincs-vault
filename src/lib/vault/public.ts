@@ -9,6 +9,7 @@
  */
 
 import { bip39WordListEnglish } from "@bitauth/libauth";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { hexToBytes } from "../crypto/bytes";
 import { SLHDSA_PUBKEY_SIZE } from "../crypto/slhdsa128s";
 import { BCH_NETWORKS, type BchNetworkId } from "../network/config";
@@ -196,7 +197,167 @@ export function toCachedPublicVault(v: VaultRecord): CachedPublicVault {
 // ─── Conservative Passphrase Entropy Estimator ──────────────────────────────────
 
 const BIP39_WORD_SET = new Set<string>(bip39WordListEnglish);
+const BIP39_WORD_INDEX = new Map<string, number>(
+  bip39WordListEnglish.map((word, idx) => [word, idx])
+);
 const VALID_BIP39_WORD_COUNTS = new Set([12, 15, 18, 21, 24]);
+
+export interface SeedWordIssue {
+  index: number; // 1-based word position
+  word: string;
+  suggestions: string[];
+}
+
+export interface Bip39WordInspection {
+  words: string[];
+  wordCount: number;
+  /** True when the input resembles a space-separated BIP-39 word list (e.g. >= 6 words, majority in wordlist). */
+  looksLikeBip39: boolean;
+  validWordCount: boolean;
+  invalidWords: SeedWordIssue[];
+  /** Non-null only when word count is valid (12/15/18/21/24) and every word is in the BIP-39 English list. */
+  checksumValid: boolean | null;
+  /** True if the raw input contains uppercase characters or non-single-space whitespace. */
+  hasFormattingDrift: boolean;
+  normalized: string;
+}
+
+function levenshteinBounded(a: string, b: string, maxDist: number): number {
+  if (Math.abs(a.length - b.length) > maxDist) return maxDist + 1;
+  const n = b.length;
+  const prev = new Array<number>(n + 1);
+  const curr = new Array<number>(n + 1);
+  for (let j = 0; j <= n; j++) prev[j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    let rowMin = i;
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      const v = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      curr[j] = v;
+      if (v < rowMin) rowMin = v;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    for (let j = 0; j <= n; j++) prev[j] = curr[j];
+  }
+  return prev[n];
+}
+
+function suggestBip39Words(rawWord: string, limit = 3): string[] {
+  const target = rawWord.toLowerCase();
+  if (!target || !/^[a-z]+$/.test(target)) return [];
+  const scored: Array<{ word: string; score: number }> = [];
+  for (const w of bip39WordListEnglish) {
+    if (target.length >= 3 && w.startsWith(target)) {
+      scored.push({ word: w, score: 0.5 + (w.length - target.length) * 0.05 });
+      continue;
+    }
+    const maxDist = target.length <= 4 ? 1 : 2;
+    const d = levenshteinBounded(target, w, maxDist);
+    if (d <= maxDist) {
+      scored.push({ word: w, score: d });
+    }
+  }
+  scored.sort((x, y) => x.score - y.score || x.word.localeCompare(y.word));
+  return scored.slice(0, limit).map((s) => s.word);
+}
+
+function verifyBip39ChecksumPureJs(wordsLower: string[]): boolean {
+  const n = wordsLower.length;
+  if (!VALID_BIP39_WORD_COUNTS.has(n)) return false;
+  const totalBits = n * 11;
+  const csBits = totalBits / 33;
+  const entBits = totalBits - csBits;
+  const entBytes = entBits / 8;
+  const entropy = new Uint8Array(entBytes);
+
+  let bitPos = 0;
+  let actualCs = 0;
+  for (const w of wordsLower) {
+    const idx = BIP39_WORD_INDEX.get(w);
+    if (idx === undefined) return false;
+    for (let b = 10; b >= 0; b--) {
+      const bit = (idx >>> b) & 1;
+      if (bitPos < entBits) {
+        if (bit) {
+          entropy[bitPos >>> 3] |= 1 << (7 - (bitPos & 7));
+        }
+      } else {
+        actualCs = (actualCs << 1) | bit;
+      }
+      bitPos++;
+    }
+  }
+
+  const digest = sha256(entropy);
+  const expectedCs = digest[0] >>> (8 - csBits);
+  return actualCs === expectedCs;
+}
+
+/**
+ * Pure-JS, main-thread-safe BIP-39 word-list & SHA-256 checksum inspector.
+ * Highlights exact misspelled words (with suggestions), bad word counts, formatting drift,
+ * and BIP-39 checksum mismatches before any wallet signing or key derivation occurs.
+ */
+export function inspectBip39Words(input: string): Bip39WordInspection {
+  const trimmed = input.trim();
+  if (!trimmed) {
+    return {
+      words: [],
+      wordCount: 0,
+      looksLikeBip39: false,
+      validWordCount: false,
+      invalidWords: [],
+      checksumValid: null,
+      hasFormattingDrift: false,
+      normalized: "",
+    };
+  }
+
+  const rawWords = trimmed.split(/\s+/).filter((w) => w.length > 0);
+  const wordsLower = rawWords.map((w) => w.toLowerCase());
+  const normalized = wordsLower.join(" ");
+  const hasFormattingDrift = input !== normalized;
+
+  const invalidWords: SeedWordIssue[] = [];
+  let validHits = 0;
+  for (let i = 0; i < wordsLower.length; i++) {
+    const w = wordsLower[i];
+    if (BIP39_WORD_SET.has(w)) {
+      validHits++;
+    } else {
+      invalidWords.push({
+        index: i + 1,
+        word: rawWords[i],
+        suggestions: suggestBip39Words(w),
+      });
+    }
+  }
+
+  const wordCount = wordsLower.length;
+  const validWordCount = VALID_BIP39_WORD_COUNTS.has(wordCount);
+  const allAlpha = wordsLower.every((w) => /^[a-z]+$/.test(w));
+  const looksLikeBip39 =
+    wordCount >= 6 &&
+    allAlpha &&
+    (validHits >= Math.ceil(wordCount * 0.5) || validWordCount);
+
+  const checksumValid =
+    validWordCount && invalidWords.length === 0
+      ? verifyBip39ChecksumPureJs(wordsLower)
+      : null;
+
+  return {
+    words: wordsLower,
+    wordCount,
+    looksLikeBip39,
+    validWordCount,
+    invalidWords,
+    checksumValid,
+    hasFormattingDrift,
+    normalized,
+  };
+}
 
 const COMMON_WEAK_PATTERNS = new Set([
   "password",
