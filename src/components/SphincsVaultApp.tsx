@@ -1,11 +1,13 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { toast } from "sonner";
 import type { Unsubscribe } from "@rpckit/core";
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
+  BookOpen,
   Check,
   Code2,
   Copy,
@@ -840,11 +842,20 @@ export function SphincsVaultApp() {
       {/* Minimal Top Bar */}
       <header className="sticky top-0 z-30 border-b border-white/10 bg-[#070B14]/88 backdrop-blur-xl">
         <div className="mx-auto flex max-w-4xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-2.5">
-            <BrandMark size={36} variant="full" animated className="shrink-0" />
-            <span className="font-display text-lg font-bold tracking-tight text-white">
-              SphincsVault
-            </span>
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5">
+              <BrandMark size={36} variant="full" animated className="shrink-0" />
+              <span className="font-display text-lg font-bold tracking-tight text-white">
+                SphincsVault
+              </span>
+            </div>
+            <Link
+              href="/docs"
+              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-[#9EB0CE] transition hover:bg-white/5 hover:text-white"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              Docs
+            </Link>
           </div>
 
           <div className="flex items-center gap-2">
@@ -1415,7 +1426,13 @@ export function SphincsVaultApp() {
       <footer className="relative z-10 mt-8 border-t border-white/10 bg-[#070B14]/80">
         <div className="mx-auto flex max-w-4xl items-center justify-between gap-2 px-4 py-4 text-xs text-[#9EB0CE] sm:px-6">
           <span>SphincsVault · FIPS 205 SLH-DSA-128s · Zero secp256k1</span>
-          <span className="font-mono">sphincsvault.cash</span>
+          <div className="flex items-center gap-3">
+            <Link href="/docs" className="hover:text-[#24DDA2]">
+              Docs &amp; Opcodes
+            </Link>
+            <span className="text-white/20">·</span>
+            <span className="font-mono">sphincsvault.cash</span>
+          </div>
         </div>
       </footer>
 
