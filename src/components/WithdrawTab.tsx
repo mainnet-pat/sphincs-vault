@@ -79,6 +79,7 @@ export function WithdrawTab({
   bcmrByCategory,
   onBroadcast,
   onCoSignFeeSponsor,
+  onWithdrawalBroadcast,
   onOpenConnectModal,
   onRequestUnlock,
 }: {
@@ -88,6 +89,13 @@ export function WithdrawTab({
   bcmrByCategory: BcmrMetadataMap;
   onBroadcast: (rawHex: string) => Promise<string>;
   onCoSignFeeSponsor: (req: SignTransactionOptions) => Promise<string>;
+  onWithdrawalBroadcast?: (info: {
+    txid: string;
+    recipientAddress: string;
+    recipientSat: string;
+    feeSat: string;
+    feeSponsored: boolean;
+  }) => void;
   onOpenConnectModal: () => void;
   onRequestUnlock: () => void;
 }) {
@@ -330,7 +338,10 @@ export function WithdrawTab({
     setIsBroadcasting(true);
     try {
       let txid: string;
-      if (signedTx.requiresFeeSponsorSignature && signedTx.feeSponsorWcRequest) {
+      const feeSponsored = Boolean(
+        signedTx.requiresFeeSponsorSignature && signedTx.feeSponsorWcRequest
+      );
+      if (feeSponsored && signedTx.feeSponsorWcRequest) {
         toast.info("Approve fee co-signature in your BCH wallet…");
         txid = await onCoSignFeeSponsor(signedTx.feeSponsorWcRequest);
         toast.success("Fee-sponsored spend broadcasted");
@@ -339,6 +350,13 @@ export function WithdrawTab({
         toast.success("Transaction broadcasted");
       }
       setBroadcastTxid(txid);
+      onWithdrawalBroadcast?.({
+        txid,
+        recipientAddress: signedTx.recipientAddress,
+        recipientSat: signedTx.recipientSat,
+        feeSat: signedTx.feeSat,
+        feeSponsored,
+      });
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Broadcast failed";
       setError(msg);

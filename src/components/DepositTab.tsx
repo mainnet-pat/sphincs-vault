@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { toast } from "sonner";
 import {
@@ -62,12 +62,19 @@ export function DepositTab({
   getTransport: () => FulcrumTransport;
   onRefreshWallet: () => void;
   onOpenConnectModal: () => void;
-  onDepositSuccess: (txid: string) => void;
+  onDepositSuccess: (info: {
+    txid: string;
+    totalDepositedBchSat: bigint;
+    tokenCount: number;
+  }) => void;
 }) {
-  const { connected, address, network, walletNetworkMismatch, signTransaction } = useWallet();
+  const { connected, address, walletName, network, walletNetworkMismatch, signTransaction } =
+    useWallet();
   const netCfg = BCH_NETWORKS[network];
 
-  const [mode, setMode] = useState<"qr" | "wallet">(connected ? "wallet" : "qr");
+  const [mode, setMode] = useState<"wallet" | "qr">(() => (connected ? "wallet" : "qr"));
+  const prevConnectedRef = useRef(connected);
+  const prevVaultKeyRef = useRef(`${vault.id}:${vault.sourceMode}:${network}`);
   const [useTokenAddr, setUseTokenAddr] = useState(true);
   const [qrUrl, setQrUrl] = useState("");
   const [copiedAddr, setCopiedAddr] = useState(false);
@@ -76,6 +83,28 @@ export function DepositTab({
   const [depositing, setDepositing] = useState(false);
   const [lastTxid, setLastTxid] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // Stay synced with wallet connection state (including async Cashonize/WC2 session restore)
+  // and vault/network switches: default to "From Wallet" whenever a wallet is connected.
+  useEffect(() => {
+    const wasConnected = prevConnectedRef.current;
+    const vaultKey = `${vault.id}:${vault.sourceMode}:${network}`;
+    const vaultChanged = prevVaultKeyRef.current !== vaultKey;
+    prevConnectedRef.current = connected;
+    prevVaultKeyRef.current = vaultKey;
+
+    if (!wasConnected && connected) {
+      setMode("wallet");
+      return;
+    }
+    if (wasConnected && !connected) {
+      setMode("qr");
+      return;
+    }
+    if (vaultChanged) {
+      setMode(connected ? "wallet" : "qr");
+    }
+  }, [connected, vault.id, vault.sourceMode, network]);
 
   const displayAddr = useTokenAddr ? vault.tokenCashAddr : vault.cashAddr;
 
@@ -178,7 +207,11 @@ export function DepositTab({
       setLastTxid(res.signedTransactionHash);
       setSelectedTokenKeys(new Set());
       toast.success(`Deposited into ${vault.label}`);
-      onDepositSuccess(res.signedTransactionHash);
+      onDepositSuccess({
+        txid: res.signedTransactionHash,
+        totalDepositedBchSat: built.totalDepositedBchSat,
+        tokenCount: built.depositedTokens.length,
+      });
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Deposit failed";
       setError(msg);
@@ -195,16 +228,6 @@ export function DepositTab({
         <div className="inline-flex rounded-xl border border-white/12 bg-[#0A101D] p-1 text-sm">
           <button
             type="button"
-            onClick={() => setMode("qr")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 font-medium transition ${
-              mode === "qr" ? "bg-[#12C87E]/18 text-[#24DDA2]" : "text-[#9EB0CE] hover:text-white"
-            }`}
-          >
-            <QrCode className="h-4 w-4" />
-            Receive Address
-          </button>
-          <button
-            type="button"
             onClick={() => setMode("wallet")}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 font-medium transition ${
               mode === "wallet"
@@ -214,6 +237,16 @@ export function DepositTab({
           >
             <Wallet className="h-4 w-4" />
             From Wallet
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode("qr")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 font-medium transition ${
+              mode === "qr" ? "bg-[#12C87E]/18 text-[#24DDA2]" : "text-[#9EB0CE] hover:text-white"
+            }`}
+          >
+            <QrCode className="h-4 w-4" />
+            Receive Address
           </button>
         </div>
 
@@ -321,8 +354,15 @@ export function DepositTab({
         </div>
       ) : (
         <div className="space-y-5">
-          <div className="flex items-center justify-between rounded-xl border border-white/10 bg-[#0A101D] px-4 py-3 text-sm">
-            <span className="text-[#9EB0CE]">Wallet Balance</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0A101D] px-4 py-3 text-sm">
+            <div className="flex items-center gap-2 text-[#9EB0CE]">
+              <span>{walletName ? `${walletName} Balance` : "Wallet Balance"}</span>
+              {address && (
+                <span className="hidden font-mono text-xs text-[#9EB0CE]/75 sm:inline">
+                  ({truncateMiddle(address, 8, 5)})
+                </span>
+              )}
+            </div>
             <span className="tabular-nums font-mono font-semibold text-[#24DDA2]">
               {formatSatsToBch(plainWalletSats, netCfg.ticker)}
             </span>
