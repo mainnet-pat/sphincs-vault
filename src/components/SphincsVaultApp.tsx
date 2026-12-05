@@ -9,7 +9,6 @@ import {
   ArrowUpFromLine,
   BookOpen,
   Check,
-  Code2,
   Copy,
   Download,
   ExternalLink,
@@ -63,9 +62,8 @@ import { WalletConnectModal } from "./WalletConnectModal";
 import { VaultUnlockPanel } from "./VaultUnlockPanel";
 import { DepositTab } from "./DepositTab";
 import { WithdrawTab } from "./WithdrawTab";
-import { ScriptInspectorTab } from "./ScriptInspectorTab";
 
-type VaultWorkspaceTab = "deposit" | "withdraw" | "activity" | "script";
+type VaultWorkspaceTab = "deposit" | "withdraw" | "activity";
 
 const PUBLIC_CACHE_KEY = "sphincs_vault_public_cache_v1";
 const BCMR_PREFS_KEY = "sphincsvault_bcmr_prefs_v1";
@@ -1228,14 +1226,13 @@ export function SphincsVaultApp() {
                   </div>
                 )}
 
-                {/* Row 3: 4 Clean Tabs */}
-                <div className="mt-6 grid grid-cols-4 gap-1.5 rounded-xl border border-white/10 bg-[#0A101D] p-1">
+                {/* Row 3: 3 Clean Tabs */}
+                <div className="mt-6 grid grid-cols-3 gap-1.5 rounded-xl border border-white/10 bg-[#0A101D] p-1">
                   {(
                     [
                       { id: "deposit", label: "Deposit", icon: ArrowDownToLine },
                       { id: "withdraw", label: "Withdraw", icon: ArrowUpFromLine },
                       { id: "activity", label: `Activity (${activeUtxos.length})`, icon: History },
-                      { id: "script", label: "Script", icon: Code2 },
                     ] as const
                   ).map((t) => {
                     const Icon = t.icon;
@@ -1409,14 +1406,6 @@ export function SphincsVaultApp() {
                   )}
                 </div>
               )}
-
-              {activeTab === "script" && (
-                <ScriptInspectorTab
-                  vault={activeVault}
-                  network={network}
-                  getTransport={getTransport}
-                />
-              )}
             </>
           )
         )}
@@ -1463,20 +1452,34 @@ export function SphincsVaultApp() {
             </p>
             <div className="space-y-3">
               <input
-                type="password"
+                type="text"
                 value={backupPass}
                 onChange={(e) => setBackupPass(e.target.value)}
                 autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
                 placeholder="Backup passphrase (min 8 chars)"
-                className="w-full rounded-xl border border-white/15 bg-[#070B14] px-4 py-3 font-mono text-sm text-white focus:border-[#24DDA2] focus:outline-none"
+                className="secret-masked w-full rounded-xl border border-white/15 bg-[#070B14] px-4 py-3 font-mono text-sm text-white focus:border-[#24DDA2] focus:outline-none"
               />
               <input
-                type="password"
+                type="text"
                 value={backupConfirmPass}
                 onChange={(e) => setBackupConfirmPass(e.target.value)}
                 autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
                 placeholder="Confirm passphrase"
-                className="w-full rounded-xl border border-white/15 bg-[#070B14] px-4 py-3 font-mono text-sm text-white focus:border-[#24DDA2] focus:outline-none"
+                className="secret-masked w-full rounded-xl border border-white/15 bg-[#070B14] px-4 py-3 font-mono text-sm text-white focus:border-[#24DDA2] focus:outline-none"
               />
               <button
                 type="button"

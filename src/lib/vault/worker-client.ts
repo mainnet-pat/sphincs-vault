@@ -29,49 +29,117 @@ interface PendingJob {
 
 class VaultWorkerClient {
   private worker: Worker | null = null;
+  private readyPromise: Promise<Worker> | null = null;
   private nextId = 1;
   private pending = new Map<number, PendingJob>();
 
-  private ensureWorker(): Worker {
-    if (!this.worker) {
-      this.worker = new Worker(new URL("../../workers/vault.worker.ts", import.meta.url), {
-        type: "module",
-      });
-      this.worker.onmessage = (event: MessageEvent<VaultWorkerResponse>) => {
-        const msg = event.data;
-        const job = this.pending.get(msg.id);
-        if (!job) return;
-        if (msg.type === "progress") {
-          job.onProgress?.({ stage: msg.stage, fraction: msg.fraction });
-          return;
-        }
-        this.pending.delete(msg.id);
-        if (msg.type === "error") {
-          job.reject(new Error(msg.message));
-        } else {
-          job.resolve(msg);
-        }
-      };
-      this.worker.onerror = (err) => {
-        const error = new Error(err.message || "SPHINCS+ Web Worker crashed");
-        for (const [, job] of this.pending) job.reject(error);
-        this.pending.clear();
-        this.worker?.terminate();
-        this.worker = null;
-      };
+  private getReadyWorker(): Promise<Worker> {
+    if (this.readyPromise) {
+      return this.readyPromise;
     }
-    return this.worker;
+
+    const worker = new Worker(new URL("../../workers/vault.worker.ts", import.meta.url));
+    this.worker = worker;
+
+    let isReady = false;
+    let settleReady: ((w: Worker) => void) | null = null;
+    let rejectReady: ((err: Error) => void) | null = null;
+
+    const failWorker = (error: Error) => {
+      if (startupTimer !== null) {
+        clearTimeout(startupTimer);
+        startupTimer = null;
+      }
+      if (!isReady && rejectReady) {
+        const rejectFn = rejectReady;
+        rejectReady = null;
+        settleReady = null;
+        rejectFn(error);
+      }
+      for (const [, job] of this.pending) job.reject(error);
+      this.pending.clear();
+      if (this.worker === worker) {
+        this.worker = null;
+        this.readyPromise = null;
+      }
+      worker.terminate();
+    };
+
+    let startupTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      failWorker(new Error("SPHINCS+ Web Worker timed out during initialization"));
+    }, 20_000);
+
+    const readyPromise = new Promise<Worker>((resolve, reject) => {
+      settleReady = resolve;
+      rejectReady = reject;
+    });
+
+    worker.onmessage = (event: MessageEvent<VaultWorkerResponse>) => {
+      const msg = event.data;
+      if (msg.type === "ready") {
+        if (startupTimer !== null) {
+          clearTimeout(startupTimer);
+          startupTimer = null;
+        }
+        if (!isReady) {
+          isReady = true;
+          const resolveFn = settleReady;
+          settleReady = null;
+          rejectReady = null;
+          resolveFn?.(worker);
+        }
+        return;
+      }
+
+      const job = this.pending.get(msg.id);
+      if (!job) return;
+      if (msg.type === "progress") {
+        job.onProgress?.({ stage: msg.stage, fraction: msg.fraction });
+        return;
+      }
+      this.pending.delete(msg.id);
+      if (msg.type === "error") {
+        job.reject(new Error(msg.message));
+      } else {
+        job.resolve(msg);
+      }
+    };
+
+    worker.onerror = (err) => {
+      failWorker(new Error(err.message || "SPHINCS+ Web Worker crashed"));
+    };
+
+    worker.onmessageerror = () => {
+      failWorker(new Error("SPHINCS+ Web Worker message deserialization failed"));
+    };
+
+    this.readyPromise = readyPromise;
+    return readyPromise;
   }
 
-  private run(
+  /** Pre-initialize the worker and WASM dependencies in the background. */
+  warmup(): Promise<void> {
+    try {
+      return this.getReadyWorker().then(() => undefined);
+    } catch (err) {
+      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  private async run(
     req: DistributiveOmit<VaultWorkerRequest, "id">,
     onProgress?: (p: VaultCryptoProgress) => void
   ): Promise<VaultWorkerResponse> {
+    const worker = await this.getReadyWorker();
     const id = this.nextId++;
-    const worker = this.ensureWorker();
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject, onProgress });
-      worker.postMessage({ ...req, id });
+      try {
+        worker.postMessage({ ...req, id });
+      } catch (err) {
+        this.pending.delete(id);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 

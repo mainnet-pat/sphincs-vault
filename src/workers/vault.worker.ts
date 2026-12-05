@@ -155,6 +155,10 @@ export type VaultWorkerRequest =
 
 export type VaultWorkerResponse =
   | {
+      id: 0;
+      type: "ready";
+    }
+  | {
       id: number;
       type: "progress";
       stage: string;
@@ -541,3 +545,7 @@ self.onmessage = async (event: MessageEvent<VaultWorkerRequest>) => {
     });
   }
 };
+
+// Signal main thread only after all async module dependencies (including @bitauth/libauth WASM)
+// have finished initializing and `self.onmessage` is attached.
+post({ id: 0, type: "ready" });

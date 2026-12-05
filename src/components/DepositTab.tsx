@@ -36,6 +36,15 @@ import {
   truncateMiddle,
 } from "@/lib/format";
 
+const TEST_DEPOSIT_BCH = "0.0002";
+
+function formatSatsToInputBch(sats: bigint): string {
+  if (sats <= 0n) return "0";
+  const whole = sats / 100_000_000n;
+  const frac = (sats % 100_000_000n).toString().padStart(8, "0").replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : whole.toString();
+}
+
 export function DepositTab({
   vault,
   walletUtxos,
@@ -62,7 +71,7 @@ export function DepositTab({
   const [useTokenAddr, setUseTokenAddr] = useState(true);
   const [qrUrl, setQrUrl] = useState("");
   const [copiedAddr, setCopiedAddr] = useState(false);
-  const [bchInput, setBchInput] = useState("0.00025");
+  const [bchInput, setBchInput] = useState(TEST_DEPOSIT_BCH);
   const [selectedTokenKeys, setSelectedTokenKeys] = useState<Set<string>>(new Set());
   const [depositing, setDepositing] = useState(false);
   const [lastTxid, setLastTxid] = useState<string | null>(null);
@@ -80,9 +89,8 @@ export function DepositTab({
       .catch(() => setQrUrl(""));
   }, [displayAddr]);
 
-  const plainWalletSats = walletUtxos
-    .filter((u) => !u.token_data)
-    .reduce((acc, u) => acc + BigInt(u.value), 0n);
+  const plainWalletUtxos = walletUtxos.filter((u) => !u.token_data);
+  const plainWalletSats = plainWalletUtxos.reduce((acc, u) => acc + BigInt(u.value), 0n);
   const walletTokenUtxos = walletUtxos.filter((u) => u.token_data);
   const selectedTokenUtxos = walletTokenUtxos.filter((u) =>
     selectedTokenKeys.has(`${u.tx_hash}:${u.tx_pos}`)
@@ -99,6 +107,23 @@ export function DepositTab({
       }),
     0n
   );
+
+  // Exact maximum extra BCH matching buildDepositWcRequest's conservative fee math
+  const maxDepositBchSat = (() => {
+    const selectedTokInSat = selectedTokenUtxos.reduce((s, u) => s + BigInt(u.value), 0n);
+    const totalAvailableInSat = plainWalletSats + selectedTokInSat;
+    const inCount = plainWalletUtxos.length + selectedTokenUtxos.length;
+    if (inCount === 0 || totalAvailableInSat <= 0n) return 0n;
+    const vaultOutCount = Math.max(selectedTokenUtxos.length, 1);
+    const feeSat = BigInt(
+      Math.ceil(
+        (10 + inCount * 148 + (vaultOutCount + 1) * 60 + selectedTokenUtxos.length * 100) * 1.2
+      )
+    );
+    const avail = totalAvailableInSat - selectedTokensMinSatTotal - feeSat;
+    return avail > 0n ? avail : 0n;
+  })();
+  const maxDepositBchStr = formatSatsToInputBch(maxDepositBchSat);
 
   const toggleTokenKey = (key: string) => {
     setSelectedTokenKeys((prev) => {
@@ -340,25 +365,32 @@ export function DepositTab({
               )}
               <button
                 type="button"
-                onClick={() => setBchInput("0.00025")}
+                title={`0.0002 ${netCfg.ticker} (20,000 sat) — enough to test a full self-funded PQ withdrawal`}
+                onClick={() => setBchInput(TEST_DEPOSIT_BCH)}
                 className={`rounded-xl border px-3 py-2.5 text-sm ${
-                  bchInput === "0.00025"
+                  bchInput === TEST_DEPOSIT_BCH
                     ? "border-[#24DDA2]/70 bg-[#12C87E]/15 font-semibold text-[#24DDA2]"
                     : "border-white/15 bg-[#0C1220] text-[#9EB0CE] hover:text-white"
                 }`}
               >
-                25k sat
+                Test
               </button>
               <button
                 type="button"
-                onClick={() => setBchInput("0.001")}
-                className={`rounded-xl border px-3 py-2.5 text-sm ${
-                  bchInput === "0.001"
+                disabled={maxDepositBchSat <= 0n}
+                title={
+                  maxDepositBchSat > 0n
+                    ? `Send max available (${maxDepositBchStr} ${netCfg.ticker} after miner fee)`
+                    : "No spendable BCH balance available"
+                }
+                onClick={() => setBchInput(maxDepositBchStr)}
+                className={`rounded-xl border px-3 py-2.5 text-sm disabled:opacity-45 ${
+                  maxDepositBchSat > 0n && bchInput === maxDepositBchStr
                     ? "border-[#24DDA2]/70 bg-[#12C87E]/15 font-semibold text-[#24DDA2]"
                     : "border-white/15 bg-[#0C1220] text-[#9EB0CE] hover:text-white"
                 }`}
               >
-                0.001
+                Max
               </button>
             </div>
           </div>

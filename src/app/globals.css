@@ -92,6 +92,19 @@ pre,
   box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.1);
 }
 
+/* Visually mask sensitive passphrases without using type="password", so browser password
+ * managers never offer to generate/save web login passwords for PQ seed phrases. */
+.secret-masked {
+  -webkit-text-security: disc;
+}
+
+@supports not (-webkit-text-security: disc) {
+  .secret-masked {
+    color: transparent;
+    text-shadow: 0 0 8px rgba(255, 255, 255, 0.72);
+  }
+}
+
 @keyframes sphinx-orbital-drift {
   0% {
     transform: rotate(0deg);
